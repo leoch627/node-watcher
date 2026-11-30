@@ -376,4 +376,4 @@ function toRuntimeNodes(proxies, source) {
   });
 }
 
-module.exports = { SUPPORTED_PROTOCOLS, decodeBase64, normalizeClashProxy, parseContent, parseUri, toRuntimeNode, toRuntimeNodes, detectRegion, flagToRegion };
+module.exports = { parseContent, parseUri, toRuntimeNode, toRuntimeNodes, detectRegion, flagToRegion };
