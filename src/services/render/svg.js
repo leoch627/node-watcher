@@ -87,4 +87,4 @@ function document(width, height, body) {
 <rect width="100%" height="100%" fill="#ffffff"/>${body}</svg>`;
 }
 
-module.exports = { FONT_FAMILY, escapeXml, textWidth, truncate, splitFlag, flag, hasFlag, text, rect, document };
+module.exports = { textWidth, truncate, splitFlag, flag, hasFlag, text, rect, document };

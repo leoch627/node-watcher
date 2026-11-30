@@ -96,6 +96,6 @@ async function toPng(document, width, height) {
 const formatTime = iso => new Date(iso).toLocaleString('zh-CN', { hour12: false });
 
 module.exports = {
-  ROW, FONT, BORDER, HEAD_FILL, MUTED, INK, FAILED_FILL, LATENCY_SCALE, SPEED_SCALE,
+  ROW, FONT, BORDER, MUTED, INK, FAILED_FILL, SPEED_SCALE,
   pick, protocolLabel, cell, nameCell, latencyCell, header, verticals, rowLine, title, footer, nameWidth, toPng, formatTime
 };
