@@ -109,4 +109,3 @@ class ReportService {
 }
 
 module.exports = new ReportService();
-module.exports.STATUS_FILL = STATUS_FILL;
