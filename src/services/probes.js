@@ -100,5 +100,3 @@ class ProbeRegistry {
 
 const registry = new ProbeRegistry();
 module.exports = registry;
-module.exports.ProbeRegistry = ProbeRegistry;
-module.exports.LOCAL_ID = LOCAL_ID;
