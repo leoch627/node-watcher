@@ -162,31 +162,88 @@ class MonitorService {
   // ---- status & alert state ----
   //
   // statusChanged   : raw online/offline flip, used for display (unchanged semantics).
-  // alertEvent      : 'offline' once a node has failed `failureThreshold` consecutive checks,
-  //                   'recovered' once it is back after an offline alert was actually sent.
+  // alertEvent      : 'offline'   once a node has failed `failureThreshold` consecutive checks;
+  //                   'recovered' once it passed `recoveryThreshold` consecutive checks after an
+  //                               offline alert was actually sent (a node that comes back for one
+  //                               check and drops again stays "down" and sends nothing);
+  //                   'flapping'  instead of 'offline' when the node went down `flap.count` times
+  //                               within `flap.windowMs`: one notice, then silence;
+  //                   'stable'    once a flapping node has not changed state for `flap.windowMs`.
   //                   The scheduler commits alert state with markAlertSent(), so alerts that are
-  //                   suppressed (e.g. during a monitor-side outage) are not lost.
+  //                   suppressed (e.g. during a monitor-side outage) or undelivered are not lost.
   updateNodeStatus(node, status, options = {}) {
     const threshold = Math.max(1, Number(options.failureThreshold) || 1);
-    const previous = this.nodeStatus.get(node.id);
+    const recoveryThreshold = Math.max(1, Number(options.recoveryThreshold) || 1);
+    const flap = options.flap?.enabled ? options.flap : null;
+    const previous = this.nodeStatus.get(node.id) || {};
+    const checkedAt = Date.parse(status.lastCheck);
+    const now = Number.isFinite(options.now) ? options.now : Number.isFinite(checkedAt) ? checkedAt : Date.now();
+    const nowIso = new Date(now).toISOString();
     const online = status.online;
-    const consecutiveFailures = online === false ? (previous?.consecutiveFailures || 0) + 1 : 0;
+    const flipped = typeof previous.online === 'boolean' && previous.online !== online;
+    const consecutiveFailures = online === false ? (previous.consecutiveFailures || 0) + 1 : 0;
+    const consecutiveSuccesses = online === true ? (previous.consecutiveSuccesses || 0) + 1 : 0;
     const confirmedDown = online === false && consecutiveFailures >= threshold;
-    const seenOnline = online === true || previous?.seenOnline === true;
-    const offlineAlertSent = previous?.offlineAlertSent === true;
+    const newlyDown = confirmedDown && previous.confirmedDown !== true;
+    const seenOnline = online === true || previous.seenOnline === true;
+    let offlineAlertSent = previous.offlineAlertSent === true;
+    // First failure of the current failing streak, and of the outage being reported.
+    const downSince = online === false ? (previous.online === false && previous.downSince ? previous.downSince : nowIso) : null;
+    let outageStart = previous.outageStart || null;
+    if (newlyDown && !offlineAlertSent && !outageStart) outageStart = downSince;
+    const lastChangeAt = flipped || !previous.lastChangeAt ? nowIso : previous.lastChangeAt;
+
+    let downEvents = flap ? (previous.downEvents || []).filter(time => now - time < flap.windowMs) : [];
+    if (flap && newlyDown && seenOnline) downEvents = [...downEvents, now];
+    let flapping = Boolean(flap) && previous.flapping === true;
+    let flappingSince = flapping ? previous.flappingSince || nowIso : null;
+    let flapNotified = flapping && previous.flapNotified === true;
+    if (flap && !flapping && downEvents.length >= flap.count) {
+      flapping = true;
+      flappingSince = nowIso;
+      flapNotified = false;
+    }
+
     let alertEvent = null;
-    if (confirmedDown && !offlineAlertSent && seenOnline) alertEvent = 'offline';
-    else if (online === true && offlineAlertSent) alertEvent = 'recovered';
+    if (flapping) {
+      const stable = now - Date.parse(lastChangeAt) >= flap.windowMs;
+      if (!stable) alertEvent = flapNotified ? null : 'flapping';
+      else if (flapNotified) alertEvent = 'stable';
+      else {
+        // Calmed down before the notice ever got out: leave flapping quietly, normal rules apply.
+        flapping = false;
+        flappingSince = null;
+        downEvents = [];
+      }
+    }
+    if (!flapping) {
+      if (confirmedDown && !offlineAlertSent && seenOnline) alertEvent = 'offline';
+      else if (online === true && offlineAlertSent && consecutiveSuccesses >= recoveryThreshold) alertEvent = 'recovered';
+    }
+    if (online === true && !offlineAlertSent && !flapping) outageStart = null;
+
     const value = {
       node: this.publicNode(node),
       ...status,
-      media: previous?.media || null,
-      statusChanged: typeof previous?.online === 'boolean' && previous.online !== status.online,
-      previousStatus: previous?.online ?? null,
+      media: previous.media || null,
+      diagnosis: online === false ? previous.diagnosis || null : null,
+      statusChanged: flipped,
+      previousStatus: previous.online ?? null,
       consecutiveFailures,
+      consecutiveSuccesses,
       confirmedDown,
       seenOnline,
       offlineAlertSent,
+      downSince,
+      outageStart,
+      lastChangeAt,
+      lastOnlineAt: online === true ? nowIso : previous.lastOnlineAt || null,
+      lastResponseTime: online === true ? status.responseTime ?? null : previous.lastResponseTime ?? null,
+      lastRtt: online === true ? status.rtt ?? null : previous.lastRtt ?? null,
+      downEvents,
+      flapping,
+      flappingSince,
+      flapNotified,
       alertEvent
     };
     this.nodeStatus.set(node.id, value);
@@ -197,7 +254,24 @@ class MonitorService {
   markAlertSent(nodeId, event) {
     const status = this.nodeStatus.get(nodeId);
     if (!status) return;
-    this.nodeStatus.set(nodeId, { ...status, offlineAlertSent: event === 'offline', alertEvent: null });
+    const next = { ...status, alertEvent: null };
+    if (event === 'offline') next.offlineAlertSent = true;
+    if (event === 'recovered') Object.assign(next, { offlineAlertSent: false, outageStart: null });
+    if (event === 'flapping') next.flapNotified = true;
+    if (event === 'stable') {
+      // The notice states where the node settled: if that is "down", its return is reported later.
+      const down = status.online === false;
+      Object.assign(next, {
+        flapping: false, flappingSince: null, flapNotified: false, downEvents: [],
+        offlineAlertSent: down, outageStart: down ? status.outageStart || status.downSince : null
+      });
+    }
+    this.nodeStatus.set(nodeId, next);
+  }
+
+  setDiagnosis(nodeId, diagnosis) {
+    const status = this.nodeStatus.get(nodeId);
+    if (status && status.online === false) this.nodeStatus.set(nodeId, { ...status, diagnosis });
   }
 
   // Keep the last good result for a service when the latest attempt only produced an error.

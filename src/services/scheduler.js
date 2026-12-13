@@ -12,11 +12,14 @@ const scripts = require('../miaospeed/scripts');
 const { runForNodes } = require('../miaospeed/tasks');
 const { MATRIX } = require('../miaospeed/protocol');
 const logger = require('../utils/logger');
+const { diagnoseNodes } = require('./diagnose');
 
-const MAX_INDIVIDUAL_ALERTS = 3;
 const INCIDENT_MIN_NODES = 5;
 const INCIDENT_FAIL_RATIO = 0.8;
 const INCIDENT_CLEAR_RATIO = 0.5;
+// A probe-side incident (nearly every node failing at once) must last this many rounds before it is
+// reported: a restart, a cold DNS cache or a short network blip on the probe clears in one round.
+const INCIDENT_CONFIRM_ROUNDS = 2;
 // miaospeed accepts per-request timeouts up to 10 s.
 const MAX_TASK_TIMEOUT_MS = 10000;
 // How often the scheduler looks for subscriptions whose refresh interval has elapsed.
@@ -33,8 +36,9 @@ const clamp = (value, min, max, fallback) => {
 };
 
 class SchedulerService {
-  constructor({ probes = registry, manager = backends, run = runForNodes, events = eventLog } = {}) {
+  constructor({ probes = registry, manager = backends, run = runForNodes, events = eventLog, diagnose = diagnoseNodes } = {}) {
     this.events = events;
+    this.diagnose = diagnose;
     this.registry = probes;
     this.backends = manager;
     this.run = run;
@@ -52,6 +56,8 @@ class SchedulerService {
     this.subscriptionResults = new Map();
     this.loadChain = Promise.resolve();
     this.incidents = new Map();
+    // probe key -> { rounds, since }: consecutive incident-level rounds not yet reported.
+    this.incidentStreaks = new Map();
     this.probeDownTimers = new Map();
     this.probeAlerted = new Set();
   }
@@ -74,12 +80,13 @@ class SchedulerService {
       const source = { id: subscription.id, name: subscription.name, type: 'subscription' };
       const nodes = nodeParser.toRuntimeNodes(parsed.proxies, source);
       const fetchedAt = new Date().toISOString();
-      this.lastGood.set(subscription.id, { nodes, at: fetchedAt });
+      const userinfo = parsed.userinfo || null;
+      this.lastGood.set(subscription.id, { nodes, at: fetchedAt, userinfo });
       return {
         nodes,
         status: { id: subscription.id, name: subscription.name, type: 'subscription', ok: true,
           nodeCount: nodes.length, durationMs: Date.now() - startedAt, errors: parsed.errors.length,
-          fetchedAt, lastSuccessAt: fetchedAt }
+          fetchedAt, lastSuccessAt: fetchedAt, ...(userinfo ? { userinfo } : {}) }
       };
     } catch (error) {
       // A subscription server hiccup must not make the subscription's nodes vanish from monitoring
@@ -92,7 +99,8 @@ class SchedulerService {
         nodes: stale,
         status: { id: subscription.id, name: subscription.name, type: 'subscription', ok: false,
           stale: stale.length > 0, nodeCount: stale.length, durationMs: Date.now() - startedAt, error: error.message,
-          fetchedAt: new Date().toISOString(), lastSuccessAt: good?.at || null }
+          fetchedAt: new Date().toISOString(), lastSuccessAt: good?.at || null,
+          ...(good?.userinfo ? { userinfo: good.userinfo } : {}) }
       };
     }
   }
@@ -271,12 +279,27 @@ class SchedulerService {
     return job;
   }
 
+  // How node state turns into notifications (see MonitorService.updateNodeStatus).
+  alertSettings() {
+    const monitoring = config.getConfig().monitoring || {};
+    const flapWindowMinutes = clamp(monitoring.flapWindowMinutes, 10, 1440, 60);
+    return {
+      failureThreshold: clamp(monitoring.failureThreshold, 1, 10, 2),
+      recoveryThreshold: clamp(monitoring.recoveryThreshold, 1, 10, 2),
+      notifyRecovery: monitoring.notifyRecovery !== false,
+      flapWindowMinutes,
+      flap: { enabled: monitoring.flapDetection !== false, count: clamp(monitoring.flapCount, 2, 10, 3), windowMs: flapWindowMinutes * 60000 },
+      oneRtt: monitoring.unifiedDelay !== false
+    };
+  }
+
   checkOptions() {
     const monitoring = config.getConfig().monitoring || {};
     const retries = clamp(monitoring.retryAttempts, 0, 3, 0);
     const timeout = Math.min(MAX_TASK_TIMEOUT_MS, Math.max(1000, Number(monitoring.timeoutSeconds || 10) * 1000));
+    const { failureThreshold, recoveryThreshold, flap } = this.alertSettings();
     return {
-      options: { retries, failureThreshold: clamp(monitoring.failureThreshold, 1, 10, 2) },
+      options: { retries, failureThreshold, recoveryThreshold, flap },
       // HTTP delay (connection + request through the proxy) decides online/offline; RTT is extra.
       configs: {
         pingAddress: monitoring.customHealthCheckUrl || undefined,
@@ -294,8 +317,9 @@ class SchedulerService {
   }
 
   // One round on every enabled probe (miaospeed backend) whose health-check switch is on, in parallel.
-  // `only` limits the round to the given probe ids. Offline probes are skipped, never recorded as node failures.
-  async runHealthCheck({ reload = false, only = null } = {}) {
+  // `only` limits the round to the given probe ids; `nodeIds` limits it to selected nodes.
+  // Offline probes are skipped, never recorded as node failures.
+  async runHealthCheck({ reload = false, only = null, nodeIds = null } = {}) {
     if (this.healthJob?.status === 'running') return this.healthJob;
     const job = {
       id: crypto.randomUUID(), type: 'health', status: 'running', total: this.nodes.length,
@@ -304,10 +328,16 @@ class SchedulerService {
     this.healthJob = job;
     try {
       if (reload) await this.loadNodes();
-      const settings = this.checkOptions();
+      const targetNodes = Array.isArray(nodeIds) && nodeIds.length > 0
+        ? this.nodes.filter(node => nodeIds.includes(node.id))
+        : null;
+      const count = targetNodes ? targetNodes.length : this.nodes.length;
+      const settings = { ...this.checkOptions(), targetNodes };
       const probes = this.registry.list().filter(probe => probe.enabled && probe.monitor !== false && (!only || only.includes(probe.id)));
-      job.total = this.nodes.length * Math.max(1, probes.length);
-      await Promise.all(probes.map(probe => this.runProbeCheck(job, probe, settings)));
+      job.total = count * Math.max(1, probes.length);
+      const rounds = await Promise.all(probes.map(probe => this.runProbeCheck(job, probe, settings)));
+      // Alerts from every probe of this round go out together, as one message.
+      await this.dispatchRound(rounds.filter(Boolean)).catch(error => logger.error(`Alert dispatch failed: ${error.message}`));
       if (job.probes.some(item => item.status === 'completed')) {
         job.status = 'completed';
       } else {
@@ -330,16 +360,17 @@ class SchedulerService {
     job.completed = job.probes.reduce((sum, item) => sum + (item.completed || 0), 0);
   }
 
-  async runProbeCheck(job, probe, { options, configs, timeoutMs }) {
+  async runProbeCheck(job, probe, { options, configs, timeoutMs, targetNodes = null }) {
     const monitor = this.registry.monitorFor(probe.id);
-    const entry = { id: probe.id, name: probe.name, status: 'running', completed: 0, total: this.nodes.length, error: null };
+    const nodes = targetNodes || this.nodes;
+    const partial = Boolean(targetNodes && targetNodes.length < this.nodes.length);
+    const entry = { id: probe.id, name: probe.name, status: 'running', completed: 0, total: nodes.length, error: null };
     job.probes.push(entry);
     if (!monitor || probe.online === false || (probe.type === 'reverse' && !probe.online)) {
       entry.status = 'skipped';
       entry.error = `后端 ${probe.name} 不在线`;
       return;
     }
-    const nodes = this.nodes;
     const byId = new Map(nodes.map(node => [node.id, node]));
     const applied = [];
     try {
@@ -362,14 +393,15 @@ class SchedulerService {
           this.progress(job);
         }
       });
-      await this.dispatchAlerts(applied, nodes.length, { monitor, probe: this.probeLabel(probe.id) });
       entry.status = 'completed';
     } catch (error) {
       entry.status = applied.length ? 'completed' : 'failed';
       entry.error = error.message;
       logger.warn(`Health check on ${probe.name} failed: ${error.message}`);
-      if (applied.length) await this.dispatchAlerts(applied, nodes.length, { monitor, probe: this.probeLabel(probe.id) });
+      if (!applied.length) return null;
     }
+    // The caller dispatches alerts once every probe of the round is done.
+    return { probe, monitor, results: applied, partial };
   }
 
   // Confirmed outages and recoveries (same threshold as alerts, independent of notification delivery).
@@ -382,6 +414,11 @@ class SchedulerService {
       const oneRtt = config.getConfig().monitoring?.unifiedDelay !== false && status.rtt;
       const delay = oneRtt ? `1-RTT 延迟 ${status.rtt} ms` : status.responseTime ? `HTTP 延迟 ${status.responseTime} ms` : '';
       this.events.add({ ...base, title: `${node.name} 恢复在线${where}`, detail: delay });
+    }
+    if (status.flapping && !before?.flapping) {
+      const { flapWindowMinutes } = this.alertSettings();
+      this.events.add({ ...base, level: 'warning', title: `${node.name} 频繁掉线${where}`,
+        detail: `${flapWindowMinutes} 分钟内掉线 ${status.downEvents?.length || 0} 次，暂停该节点的提醒，直到 ${flapWindowMinutes} 分钟内不再变化` });
     }
   }
 
@@ -428,14 +465,32 @@ class SchedulerService {
     });
   }
 
-  // Turns this cycle's alert events into notifications:
-  //  - if (nearly) every node failed at once, send a single "monitor-side incident" message instead;
-  //  - several events in one cycle are merged into one message;
+  // Turns a check round's alert events into notifications:
+  //  - if (nearly) every node failed at once on a probe for INCIDENT_CONFIRM_ROUNDS rounds, send a
+  //    single "probe-side incident" message instead of per-node alerts;
+  //  - every node event of the round, from every probe, goes out as one message;
   //  - alert state (offline alert sent, incident active) only changes once at least one channel
   //    actually delivered the message: channel failures are returned as { success: false } rather
   //    than thrown, and with every channel down (or none enabled yet) the event must stay pending so
   //    it is retried on the next cycle.
-  async dispatchAlerts(results, totalNodes, { monitor = monitorService, probe = null } = {}) {
+  async dispatchRound(rounds) {
+    const events = [];
+    for (const round of rounds) {
+      events.push(...await this.collectAlerts(round.results, this.nodes.length, {
+        monitor: round.monitor, probe: this.probeLabel(round.probe.id), partial: round.partial
+      }));
+    }
+    await this.sendAlerts(events);
+  }
+
+  // One probe's results on their own (same rules as a round with a single probe).
+  async dispatchAlerts(results, totalNodes, options = {}) {
+    await this.sendAlerts(await this.collectAlerts(results, totalNodes, options));
+  }
+
+  // Applies the incident rule for one probe and returns its pending node events
+  // ({ kind, node, status, monitor, probe }); nothing is committed here.
+  async collectAlerts(results, totalNodes, { monitor = monitorService, probe = null, partial = false } = {}) {
     const key = probe?.id || 'local';
     const probeName = probe?.name || null;
     const failing = results.filter(item => item.online === false).length;
@@ -443,29 +498,107 @@ class SchedulerService {
     // single failure into an apparent outage.
     const failRatio = totalNodes > 0 ? failing / totalNodes : 0;
     if (totalNodes >= INCIDENT_MIN_NODES && failRatio >= INCIDENT_FAIL_RATIO) {
-      if (!this.incidents.get(key)) {
-        logger.warn(`${failing}/${totalNodes} nodes failed in one cycle${probeName ? ` on probe ${probeName}` : ''}; suppressing per-node alerts`);
-        const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes }, false, probeName);
-        if (delivered(outcome)) this.incidents.set(key, true);
+      const streak = this.incidentStreaks.get(key) || { rounds: 0, since: new Date().toISOString() };
+      streak.rounds += 1;
+      this.incidentStreaks.set(key, streak);
+      if (this.incidents.get(key)) return [];
+      if (streak.rounds < INCIDENT_CONFIRM_ROUNDS) {
+        logger.warn(`${failing}/${totalNodes} nodes failed in one cycle${probeName ? ` on probe ${probeName}` : ''}; holding alerts until the next round confirms it`);
+        return [];
       }
+      logger.warn(`${failing}/${totalNodes} nodes failed for ${streak.rounds} cycles${probeName ? ` on probe ${probeName}` : ''}; suppressing per-node alerts`);
+      const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes, since: streak.since }, false, probeName);
+      if (delivered(outcome)) this.incidents.set(key, { since: streak.since });
+      return [];
+    }
+    if (!partial) {
+      this.incidentStreaks.delete(key);
+      const incident = this.incidents.get(key);
+      if (incident && failRatio <= INCIDENT_CLEAR_RATIO) {
+        const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes, since: incident.since }, true, probeName);
+        if (delivered(outcome)) this.incidents.delete(key);
+      }
+    }
+    return results.filter(status => status.alertEvent)
+      .map(status => ({ kind: status.alertEvent, node: status.node, status, monitor, probe }));
+  }
+
+  async sendAlerts(events) {
+    if (!events.length) return;
+    const settings = this.alertSettings();
+    // Recovery notices switched off: commit them without a message.
+    const quiet = settings.notifyRecovery ? [] : events.filter(event => event.kind === 'recovered');
+    for (const event of quiet) event.monitor.markAlertSent(event.node.id, 'recovered');
+    const pending = events.filter(event => !quiet.includes(event));
+    // Nothing to deliver to: keep the events pending and skip the diagnosis work.
+    if (!pending.length || !notificationService.hasEnabledChannel()) return;
+    const items = this.alertItems(pending, settings);
+    await this.attachDiagnoses(items);
+    const outcome = await notificationService.sendAlertDigest(items, { oneRtt: settings.oneRtt, flapWindowMinutes: settings.flapWindowMinutes });
+    if (!delivered(outcome)) return;
+    for (const event of pending) event.monitor.markAlertSent(event.node.id, event.kind);
+  }
+
+  // One digest entry per node and event kind; with several probes it lists what each one sees.
+  alertItems(events, settings = this.alertSettings()) {
+    const items = new Map();
+    for (const event of events) {
+      const key = `${event.kind}|${event.node.id}`;
+      if (!items.has(key)) {
+        items.set(key, {
+          kind: event.kind, node: event.node, status: event.status, monitors: [],
+          uptime24h: event.monitor.calculateUptime?.(event.node.id, 24)?.uptimePercentage ?? null,
+          others: this.probeViews(event.node.id, settings.oneRtt),
+          sourceIssue: this.sourceIssue(event.node),
+          diagnosis: null
+        });
+      }
+      items.get(key).monitors.push(event.monitor);
+    }
+    return [...items.values()];
+  }
+
+  probeViews(nodeId, oneRtt) {
+    const probes = this.registry.list().filter(probe => probe.enabled && probe.monitor !== false);
+    if (probes.length < 2) return [];
+    return probes.map(probe => {
+      const status = this.registry.monitorFor(probe.id)?.getNodeStatus(nodeId);
+      const value = oneRtt && status?.rtt > 0 ? status.rtt : status?.responseTime;
+      return { name: probe.name, online: status?.online ?? null, delay: value > 0 ? `${value} ms` : null };
+    });
+  }
+
+  // A subscription problem that may explain (or matter for) a node outage.
+  sourceIssue(node) {
+    if (node.source?.type !== 'subscription') return null;
+    const status = this.sourceStatus.find(item => item.id === node.source.id);
+    if (!status) return null;
+    const name = status.name || node.source.name;
+    const info = status.userinfo;
+    if (info) {
+      const used = (Number(info.upload) || 0) + (Number(info.download) || 0);
+      const total = Number(info.total) || 0;
+      if (total > 0 && used >= total) return `订阅「${name}」流量已用尽`;
+      if (Number(info.expire) > 0 && Number(info.expire) * 1000 < Date.now()) return `订阅「${name}」已过期`;
+    }
+    if (status.ok === false) return `订阅「${name}」最近一次更新失败（${status.error || '未知错误'}），节点配置可能已过时`;
+    return null;
+  }
+
+  // Looks at the entry (DNS, TCP) of every node in the digest that is down right now.
+  async attachDiagnoses(items) {
+    const down = items.filter(item => item.status.online === false);
+    if (!down.length) return;
+    let results;
+    try {
+      results = await this.diagnose(down.map(item => item.node));
+    } catch (error) {
+      logger.warn(`Node diagnosis failed: ${error.message}`);
       return;
     }
-    if (this.incidents.get(key) && failRatio <= INCIDENT_CLEAR_RATIO) {
-      const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes }, true, probeName);
-      if (delivered(outcome)) this.incidents.set(key, false);
-    }
-    for (const kind of ['offline', 'recovered']) {
-      const entries = results.filter(item => item.alertEvent === kind).map(status => ({ node: status.node, status }));
-      if (entries.length === 0) continue;
-      if (entries.length > MAX_INDIVIDUAL_ALERTS) {
-        const outcome = await notificationService.sendBatchNotification(kind, entries, probeName);
-        if (delivered(outcome)) for (const { node } of entries) monitor.markAlertSent(node.id, kind);
-      } else {
-        await Promise.all(entries.map(async ({ node, status }) => {
-          const outcome = await notificationService.sendNotification(node, { ...status, statusChanged: true, probeName });
-          if (delivered(outcome)) monitor.markAlertSent(node.id, kind);
-        }));
-      }
+    for (const item of down) {
+      item.diagnosis = results.get(item.node.id) || null;
+      if (item.diagnosis) for (const monitor of item.monitors) monitor.setDiagnosis?.(item.node.id, item.diagnosis);
     }
   }
 
@@ -624,11 +757,13 @@ class SchedulerService {
 
   getStatus() {
     const probes = this.registry.describe();
+    const activeMonitor = this.registry.monitorFor(this.registry.defaultProbeId()) || monitorService;
     return {
       isRunning: Boolean(this.timer), totalNodes: this.nodes.length,
-      onlineNodes: monitorService.getOnlineNodes().length,
-      offlineNodes: monitorService.getOfflineNodes().length,
-      pendingNodes: monitorService.getPendingNodes().length,
+      onlineNodes: activeMonitor.getOnlineNodes().length,
+      offlineNodes: activeMonitor.getOfflineNodes().length,
+      pendingNodes: activeMonitor.getPendingNodes().length,
+      excludedCount: (config.getConfig().excludeNodes || []).length,
       sourceStatus: this.sourceStatus.map(item => this.sourceStatusFor(item.id)),
       jobs: { health: this.healthJob, media: this.mediaJob },
       engineReady: probes.some(probe => probe.enabled && probe.online),

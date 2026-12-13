@@ -181,6 +181,22 @@ test('subscription traffic headers are parsed', () => {
   assert.equal(parseUserinfo('foo=bar'), null);
 });
 
+test('fetched subscriptions carry their traffic info to the dashboard', async () => {
+  const subscription = require('../src/services/subscription');
+  const original = subscription.fetchResponse;
+  subscription.fetchResponse = async () => ({
+    data: 'proxies:\n  - { name: A, type: ss, server: a.example.com, port: 443, cipher: aes-128-gcm, password: x }\n',
+    headers: { 'subscription-userinfo': 'upload=1; download=2; total=30; expire=1893456000' }
+  });
+  try {
+    const result = await subscription.getNodes('https://sub.example.com/x');
+    assert.equal(result.proxies.length, 1);
+    assert.deepEqual(result.userinfo, { upload: 1, download: 2, total: 30, expire: 1893456000 });
+  } finally {
+    subscription.fetchResponse = original;
+  }
+});
+
 test('unlock jobs run script matrices on explicit nodes, emit events and render the ratio row', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nw-unlock-'));
   const sent = [];

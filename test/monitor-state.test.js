@@ -168,3 +168,68 @@ test('an error-only media result keeps the last good result and marks it stale',
   assert.equal(media.services.abema.stale, true);
   assert.equal(media.exit.ip, '1.1.1.1');
 });
+
+const MIN = 60000;
+// Feeds a sequence of up/down results one minute apart and returns the alert event of each.
+function play(svc, n, sequence, opts, start = Date.parse('2026-09-01T00:00:00Z')) {
+  return sequence.map((online, index) => {
+    const now = start + index * MIN;
+    const status = svc.updateNodeStatus(n, { online, responseTime: online ? 100 : null, rtt: online ? 30 : null, lastCheck: new Date(now).toISOString() }, { ...opts, now });
+    if (status.alertEvent) svc.markAlertSent(n.id, status.alertEvent);
+    return status.alertEvent;
+  });
+}
+
+test('recovery waits for consecutive successes; dropping again in between keeps the node reported as down', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('r');
+  svc.syncNodes([n]);
+  const events = play(svc, n, [true, false, false, true, false, false, true, true], { failureThreshold: 2, recoveryThreshold: 2 });
+  assert.deepEqual(events, [null, null, 'offline', null, null, null, null, 'recovered']);
+});
+
+test('an outage remembers when it started and the last latency before it', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('o');
+  svc.syncNodes([n]);
+  play(svc, n, [true, false, false, false], { failureThreshold: 2 });
+  const status = svc.getNodeStatus('o');
+  assert.equal(status.outageStart, '2026-09-01T00:01:00.000Z');
+  assert.equal(status.downSince, '2026-09-01T00:01:00.000Z');
+  assert.equal(status.lastResponseTime, 100);
+  assert.equal(status.lastRtt, 30);
+  assert.equal(status.lastOnlineAt, '2026-09-01T00:00:00.000Z');
+});
+
+test('a flapping node is reported once, then muted until it has been stable for the window', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('flaky');
+  svc.syncNodes([n]);
+  const opts = { failureThreshold: 2, recoveryThreshold: 1, flap: { enabled: true, count: 3, windowMs: 10 * MIN } };
+  const flaps = [true, false, false, true, false, false, true, false, false, true, false, false, true];
+  const events = play(svc, n, [...flaps, ...Array(10).fill(true)], opts);
+  const sent = events.filter(Boolean);
+  // 1st and 2nd outage alert normally; the 3rd turns into one flapping notice; the 4th outage is
+  // silent; ten quiet minutes later one "stable" message closes it.
+  assert.deepEqual(sent, ['offline', 'recovered', 'offline', 'recovered', 'flapping', 'stable']);
+  const status = svc.getNodeStatus('flaky');
+  assert.equal(status.flapping, false);
+  assert.equal(status.offlineAlertSent, false);
+});
+
+test('a flapping node that settles offline is reported as down, and its return is reported later', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('dying');
+  svc.syncNodes([n]);
+  const opts = { failureThreshold: 1, recoveryThreshold: 1, flap: { enabled: true, count: 2, windowMs: 5 * MIN } };
+  const events = play(svc, n, [true, false, true, false, ...Array(6).fill(false), true], opts);
+  assert.deepEqual(events.filter(Boolean), ['offline', 'recovered', 'flapping', 'stable', 'recovered']);
+});
+
+test('without flap detection a flapping node alerts every time', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('noflap');
+  svc.syncNodes([n]);
+  const events = play(svc, n, [true, false, true, false, true, false, true], { failureThreshold: 1 });
+  assert.deepEqual(events.filter(Boolean), ['offline', 'recovered', 'offline', 'recovered', 'offline', 'recovered']);
+});

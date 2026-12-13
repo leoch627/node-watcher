@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, Bell, Cable, Check, ChevronDown, Copy, Download, FileImage, Gauge, Globe2, Import, KeyRound,
-  LoaderCircle, LockKeyhole, LockOpen, LogIn, LogOut, Mail, Network, Pencil, Play, Plus, RefreshCw, ScrollText, Search,
+  Activity, ArrowUpDown, Bell, Cable, Check, ChevronDown, Copy, Download, EyeOff, FileImage, Gauge, Globe2, Import, KeyRound,
+  LoaderCircle, LockKeyhole, LockOpen, LogIn, LogOut, Mail, Network, Pencil, Play, Plus, RefreshCw, RotateCcw, ScrollText, Search,
   Send, Server, Settings2, ShieldCheck, Smartphone, Square, Timer, Trash2, WandSparkles, X, Zap
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -33,6 +33,51 @@ async function api(path, options = {}) {
 function formatTime(value) {
   if (!value) return '-';
   return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(value));
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return '-';
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  if (value < 1024 * 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  return `${(value / (1024 * 1024 * 1024 * 1024)).toFixed(2)} TB`;
+}
+
+function QuotaCell({ userinfo }) {
+  if (!userinfo) return <span className="text-muted-foreground">-</span>;
+  const used = (Number(userinfo.upload) || 0) + (Number(userinfo.download) || 0);
+  const total = Number(userinfo.total) || 0;
+  const ratio = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : null;
+  const expireMs = userinfo.expire ? Number(userinfo.expire) * 1000 : null;
+  const daysLeft = expireMs ? Math.ceil((expireMs - Date.now()) / 86400000) : null;
+  const expireDate = expireMs ? new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(expireMs)) : null;
+  if (total <= 0 && used <= 0 && !expireDate) return <span className="text-muted-foreground">-</span>;
+  const tip = [
+    total > 0 ? `已用 ${formatBytes(used)} / ${formatBytes(total)}（上传 ${formatBytes(userinfo.upload || 0)}，下载 ${formatBytes(userinfo.download || 0)}）` : used > 0 ? `已用 ${formatBytes(used)}` : '',
+    expireDate ? `到期时间：${expireDate}${daysLeft !== null ? (daysLeft < 0 ? '（已过期）' : `（剩余 ${daysLeft} 天）`) : ''}` : ''
+  ].filter(Boolean).join('\n');
+  const highUsage = ratio !== null && ratio >= 90;
+  const soonExpire = daysLeft !== null && daysLeft <= 7;
+  return <Tooltip content={tip}>
+    <div className="min-w-32 text-xs tabular-nums">
+      {total > 0 ? (
+        <div>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className={highUsage ? 'font-medium text-red-700' : ''}>{formatBytes(used)} / {formatBytes(total)}</span>
+            <span className="text-muted-foreground">{ratio}%</span>
+          </div>
+          <div className="mt-1 h-1 overflow-hidden rounded-full bg-zinc-200">
+            <div className={`h-full ${highUsage ? 'bg-red-500' : ratio >= 75 ? 'bg-amber-500' : 'bg-zinc-800'}`} style={{ width: `${ratio}%` }} />
+          </div>
+        </div>
+      ) : used > 0 ? <div>已用 {formatBytes(used)}</div> : null}
+      {expireDate && (
+        <div className={`mt-0.5 ${daysLeft < 0 ? 'font-medium text-red-700' : soonExpire ? 'font-medium text-amber-700' : 'text-muted-foreground'}`}>
+          {daysLeft !== null && daysLeft < 0 ? `已过期 (${expireDate})` : daysLeft !== null && daysLeft <= 30 ? `剩 ${daysLeft} 天 (${expireDate})` : `${expireDate} 到期`}
+        </div>
+      )}
+    </div>
+  </Tooltip>;
 }
 
 function Metric({ label, value, detail, tone }) {
@@ -330,13 +375,22 @@ const speedModeLabels = { 'download-single': '单线程下载', 'download-multi'
 const statusLabels = { running: '进行中', completed: '完成', failed: '失败', cancelled: '已取消' };
 const statusVariants = { running: 'outline', completed: 'success', failed: 'danger', cancelled: 'warning' };
 
-function DeepTestView({ subscriptions, imports, notify }) {
+function DeepTestView({ subscriptions, imports, nodes = [], selectedIds = new Set(), defaultUseSelected = false, onConsumedSelected, notify }) {
   const [data, setData] = useState({ current: null, history: [], presets: {}, backends: [], downloadSources: [] });
   const [preset, setPreset] = useState(() => readStored('nw-deep-preset', 'latency'));
   const [backendId, setBackendId] = useState(() => readStored('nw-deep-backend', ''));
-  const [sourceId, setSourceId] = useState('');
+  const [sourceId, setSourceId] = useState(() => (defaultUseSelected && selectedIds.size > 0 ? '__selected__' : ''));
   const [include, setInclude] = useState('');
   const [exclude, setExclude] = useState('');
+  useEffect(() => {
+    if (defaultUseSelected && selectedIds.size > 0) {
+      setSourceId('__selected__');
+      onConsumedSelected?.();
+    }
+  }, [defaultUseSelected, selectedIds.size]);
+  useEffect(() => {
+    if (sourceId === '__selected__' && selectedIds.size === 0) setSourceId('');
+  }, [sourceId, selectedIds.size]);
   const [speed, setSpeed] = useState(() => {
     const stored = { duration: 5, multiThreads: 8, downloadSource: 'auto', uploadSource: 'auto', ...readStoredJSON('nw-deep-speed') };
     return { ...stored, modes: Array.isArray(stored.modes) ? stored.modes.filter(mode => speedModeLabels[mode]) : ['download-single'] };
@@ -357,13 +411,47 @@ function DeepTestView({ subscriptions, imports, notify }) {
   const backends = data.backends.filter(item => item.enabled);
   const backend = backends.find(item => item.id === backendId) || backends.find(item => item.online) || backends[0];
   const shown = data.history.find(item => item.id === viewId) || data.history[0];
+  const matchCount = useMemo(() => {
+    const active = nodes.filter(item => !item.node?.retired).map(item => item.node);
+    const compile = pattern => {
+      const trimmed = String(pattern || '').trim();
+      if (!trimmed) return null;
+      try { return new RegExp(trimmed, 'i'); }
+      catch { return new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); }
+    };
+    const inc = compile(include);
+    const exc = compile(exclude);
+    return active.filter(node => {
+      if (sourceId === '__selected__') {
+        if (!selectedIds.has(node.id)) return false;
+      } else if (sourceId && node.source?.id !== sourceId && node.sourceId !== sourceId && node.subscription !== sourceId) {
+        return false;
+      }
+      if (inc && !inc.test(node.name)) return false;
+      if (exc && exc.test(node.name)) return false;
+      return true;
+    }).length;
+  }, [nodes, sourceId, include, exclude, selectedIds]);
   const start = async () => {
+    if (matchCount === 0) return notify('没有符合筛选条件的节点', true);
     if (preset === 'speed' && !speed.modes.length) return notify('至少选择一种测速方式', true);
-    if (preset === 'speed' && !confirm(`测速会消耗大量流量（每个节点每轮约 时长 × 带宽，千兆节点 5 秒约 600MB），本次共 ${speed.modes.length} 轮，确定开始？`)) return;
+    if (preset === 'speed' && !confirm(`测速会消耗大量流量（每个节点每轮约 时长 × 带宽，千兆节点 5 秒约 600MB），本次将测试 ${matchCount} 个节点 × ${speed.modes.length} 轮，确定开始？`)) return;
     setBusy(true);
     try {
       writeStored('nw-deep-preset', preset); if (backend) writeStored('nw-deep-backend', backend.id); if (preset === 'speed') writeStored('nw-deep-speed', JSON.stringify(speed));
-      await api('/api/deep-tests', { method: 'POST', body: JSON.stringify({ preset, backendId: backend?.id, sourceId: sourceId || undefined, include, exclude, options: preset === 'speed' ? speed : {} }) });
+      const useSelected = sourceId === '__selected__';
+      await api('/api/deep-tests', {
+        method: 'POST',
+        body: JSON.stringify({
+          preset,
+          backendId: backend?.id,
+          nodeIds: useSelected ? [...selectedIds] : undefined,
+          sourceId: !useSelected && sourceId ? sourceId : undefined,
+          include,
+          exclude,
+          options: preset === 'speed' ? speed : {}
+        })
+      });
       setViewId(null); await load();
     } catch (error) { notify(error.message, true); } finally { setBusy(false); }
   };
@@ -380,7 +468,7 @@ function DeepTestView({ subscriptions, imports, notify }) {
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">后端<Select value={backend?.id || ''} onChange={setBackendId} disabled={running}>{backends.length === 0 && <option value="">没有可用后端</option>}{backends.map(item => <option key={item.id} value={item.id}>{item.name}{[item.type !== 'local' && backendTypeLabels[item.type], !item.online && '离线'].filter(Boolean).map(text => `（${text}）`).join('')}</option>)}</Select></label>
-        <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">来源<Select value={sourceId} onChange={setSourceId} disabled={running}><option value="">全部来源</option>{sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
+        <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">来源<Select value={sourceId} onChange={setSourceId} disabled={running}><option value="">全部来源</option>{selectedIds.size > 0 && <option value="__selected__">已勾选的节点（{selectedIds.size} 个）</option>}{sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
         <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">包含（关键字或正则）<Input value={include} onChange={e => setInclude(e.target.value)} placeholder="例如：香港|HK" disabled={running} /></label>
         <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">排除<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="例如：剩余|到期" disabled={running} /></label>
       </div>
@@ -394,8 +482,9 @@ function DeepTestView({ subscriptions, imports, notify }) {
         </div>
         {speed.modes.some(mode => mode.startsWith('upload')) && <p className="text-xs text-muted-foreground">上传测速需要后端以 <code className="font-mono">-upload</code> 启动：本机 miaospeed 和面板生成的部署命令已带上；其他后端（例如给 Koipy 用的）请自行加上该参数。</p>}
       </div>}
-      <div className="flex flex-wrap items-center gap-2">
-        {running ? <Button variant="outline" onClick={cancel}><Square />停止</Button> : <Button onClick={start} disabled={busy || !backend}>{busy ? <LoaderCircle className="animate-spin" /> : <Play />}开始测试</Button>}
+      <div className="flex flex-wrap items-center gap-3">
+        {running ? <Button variant="outline" onClick={cancel}><Square />停止</Button> : <Button onClick={start} disabled={busy || !backend || matchCount === 0}>{busy ? <LoaderCircle className="animate-spin" /> : <Play />}开始测试</Button>}
+        {!running && <span className="text-xs text-muted-foreground">匹配 <span className={`font-medium tabular-nums ${matchCount === 0 ? 'text-red-700' : 'text-foreground'}`}>{matchCount}</span> 个节点</span>}
         {preset === 'speed' && !running && <span className="text-xs text-amber-700">测速会消耗大量流量，请勿频繁运行</span>}
       </div>
       {current && running && <div className="rounded-md border bg-muted/40 p-3"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">{current.backend.name} · {current.label}{current.stage && current.stage.count > 1 ? ` · 第 ${current.stage.index}/${current.stage.count} 轮 ${current.stage.label}` : ''} · {current.current ? `已完成 ${current.current}` : current.queuing ? `排队中（前面 ${current.queuing} 个任务）` : '等待结果'}</span></span><span className="ml-4 shrink-0 font-mono text-xs">{current.completed}/{current.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${current.total ? current.completed / current.total * 100 : 0}%` }} /></div></div>}
@@ -525,9 +614,32 @@ function LoginView({ onAuthenticated }) {
   </div>;
 }
 
-function NodeState({ online }) {
+function NodeState({ status }) {
+  const online = status?.online;
   if (online == null) return <span className="inline-flex items-center gap-1.5 text-muted-foreground"><span className="size-1.5 rounded-full bg-zinc-400" />待检测</span>;
-  return <span className={`inline-flex items-center gap-1.5 ${online ? 'text-emerald-700' : 'text-red-700'}`}><span className={`size-1.5 rounded-full ${online ? 'bg-emerald-500' : 'bg-red-500'}`} />{online ? '在线' : '离线'}</span>;
+  const flapping = status?.flapping === true;
+  const badge = <span className={`inline-flex items-center gap-1.5 ${online ? 'text-emerald-700' : 'text-red-700'}`}><span className={`size-1.5 rounded-full ${online ? 'bg-emerald-500' : 'bg-red-500'}`} />{online ? '在线' : '离线'}{flapping && <Badge variant="warning" className="ml-0.5">抖动</Badge>}</span>;
+  const tip = [
+    !online ? status.diagnosis?.summary || status.error : '',
+    !online ? status.diagnosis?.detail : '',
+    !online && (status.outageStart || status.downSince) ? `${formatTime(status.outageStart || status.downSince)} 起离线` : '',
+    !online && status.consecutiveFailures > 1 ? `连续失败 ${status.consecutiveFailures} 次` : '',
+    flapping ? `频繁掉线（${status.downEvents?.length || 0} 次），已暂停该节点的告警，稳定后恢复` : '',
+    !online && status.lastCheck ? `最近检测：${formatTime(status.lastCheck)}` : ''
+  ].filter(Boolean).join('\n');
+  return tip ? <Tooltip content={tip}>{badge}</Tooltip> : badge;
+}
+
+function UptimeCell({ uptime }) {
+  const day = uptime?.['24h'];
+  if (!day || !day.totalChecks) return <span className="text-muted-foreground">-</span>;
+  const pct = day.uptimePercentage;
+  const tone = pct >= 95 ? 'text-emerald-700' : pct >= 80 ? 'text-amber-700' : 'text-red-700';
+  const tip = ['24h', '7d', '30d'].map(period => {
+    const item = uptime?.[period];
+    return item && item.totalChecks ? `${period} 在线率：${item.uptimePercentage}% (${item.onlineChecks}/${item.totalChecks})` : null;
+  }).filter(Boolean).join('\n');
+  return <Tooltip content={tip}><span className={`font-mono text-xs tabular-nums ${tone}`}>{pct}%</span></Tooltip>;
 }
 
 function DelayCell({ status, oneRtt }) {
@@ -537,16 +649,28 @@ function DelayCell({ status, oneRtt }) {
   return <Tooltip content={tip}><span>{mainDelay(status, oneRtt)} ms{other ? <span className="ml-1 text-muted-foreground">/ {other}</span> : null}</span></Tooltip>;
 }
 
-function NodeTable({ nodes, columns, selected, onSelect, onDelete, oneRtt }) {
+function NodeTable({ nodes, columns, selected, onSelect, onSelectAll, onDelete, oneRtt }) {
   const multiProbe = nodes.some(item => item.probes?.length > 1);
+  const allSelected = nodes.length > 0 && nodes.every(item => selected.has(item.node.id));
+  const someSelected = !allSelected && nodes.some(item => selected.has(item.node.id));
   return <div className="overflow-x-auto rounded-lg border bg-card shadow-sm">
     <table className="w-full min-w-[1200px] border-collapse text-sm">
       <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground">
         <tr>
-          <th className="w-10 px-3 py-2.5"></th>
+          <th className="w-10 px-3 py-2.5">
+            {nodes.length > 0 && <input
+              type="checkbox"
+              className="size-4 accent-zinc-900"
+              checked={allSelected}
+              ref={el => { if (el) el.indeterminate = someSelected; }}
+              onChange={() => onSelectAll(nodes.map(item => item.node.id), !allSelected)}
+              aria-label="全选当前筛选节点"
+            />}
+          </th>
           <th className="min-w-56 px-3 py-2.5 font-medium">节点</th>
           <th className="w-24 px-3 py-2.5 font-medium">状态</th>
           <th className="w-24 px-3 py-2.5 font-medium">延迟</th>
+          <th className="w-20 px-3 py-2.5 font-medium">在线率</th>
           <th className="w-40 px-3 py-2.5 font-medium">来源</th>
           <th className="w-24 px-3 py-2.5 font-medium">协议</th>
           <th className="w-28 px-3 py-2.5 font-medium">地区</th>
@@ -557,26 +681,95 @@ function NodeTable({ nodes, columns, selected, onSelect, onDelete, oneRtt }) {
         </tr>
       </thead>
       <tbody>
-        {nodes.length === 0 && <EmptyRow columns={columns.length + (multiProbe ? 10 : 9)}>没有符合条件的节点</EmptyRow>}
+        {nodes.length === 0 && <EmptyRow columns={columns.length + (multiProbe ? 11 : 10)}>没有符合条件的节点</EmptyRow>}
         {nodes.map(status => <tr key={status.node.id} className={`border-t hover:bg-muted/35 ${status.node.retired ? 'text-muted-foreground' : ''}`}>
           <td className="px-3 py-2.5"><input type="checkbox" className="size-4 accent-zinc-900" checked={selected.has(status.node.id)} onChange={() => onSelect(status.node.id)} aria-label={`选择 ${status.node.name}`} /></td>
           <td className="max-w-72 px-3 py-2.5">
             <div className="truncate font-medium" title={status.node.name}>{status.node.name}</div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{status.node.server}:{status.node.port}</div>
           </td>
-          <td className="whitespace-nowrap px-3 py-2.5">{status.node.retired ? <Tooltip content="订阅更新后已不包含这个节点，不再检测；显示的是最后一次结果。可在设置中开启自动删除。"><span><Badge variant="outline">已不在订阅中</Badge></span></Tooltip> : <NodeState online={status.online} />}</td>
+          <td className="whitespace-nowrap px-3 py-2.5">{status.node.retired ? <Tooltip content="订阅更新后已不包含这个节点，不再检测；显示的是最后一次结果。可在设置中开启自动删除。"><span><Badge variant="outline">已不在订阅中</Badge></span></Tooltip> : <NodeState status={status} />}</td>
           <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums">{status.online ? <DelayCell status={status} oneRtt={oneRtt} /> : '-'}</td>
+          <td className="whitespace-nowrap px-3 py-2.5"><UptimeCell uptime={status.uptime} /></td>
           <td className="max-w-40 truncate px-3 py-2.5 text-muted-foreground" title={status.node.subscription}>{status.node.subscription}</td>
           <td className="px-3 py-2.5"><Badge variant="outline">{String(status.node.protocol).toUpperCase()}</Badge></td>
           <td className="px-3 py-2.5"><RegionCell node={status.node} media={status.media} /></td>
           {multiProbe && <td className="px-3 py-2.5"><ProbeDots probes={status.probes} oneRtt={oneRtt} /></td>}
           {columns.map(column => <td key={column.id} className="px-3 py-2.5 text-center"><ServiceState value={status.media?.services?.[column.id]} /></td>)}
           <td className="px-3 py-2.5"><RegionalServices services={status.media?.services} /></td>
-          <td className="px-3 py-2.5 text-right"><Tooltip content="从列表中移除，之后不再检测（订阅里重新出现也不会加回）"><Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onDelete(status.node)}>排除</Button></Tooltip></td>
+          <td className="px-3 py-2.5 text-right"><Tooltip content="从列表中移除，之后不再检测（订阅里重新出现也不会加回；可在已排除列表中恢复）"><Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onDelete(status.node)}>排除</Button></Tooltip></td>
         </tr>)}
       </tbody>
     </table>
   </div>;
+}
+
+function ExcludedNodesDialog({ open, onClose, onRestored, notify }) {
+  const [items, setItems] = useState([]);
+  const [busy, setBusy] = useState('');
+  const load = async () => {
+    try {
+      const data = await api('/api/nodes/excluded');
+      setItems(data.excluded || []);
+    } catch (error) {
+      notify(error.message, true);
+    }
+  };
+  useEffect(() => {
+    if (open) load();
+  }, [open]);
+  const restoreOne = async id => {
+    setBusy(id);
+    try {
+      await api(`/api/nodes/excluded/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await load();
+      await onRestored();
+      notify('节点已恢复');
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy('');
+    }
+  };
+  const restoreAll = async () => {
+    if (!confirm(`确定恢复全部 ${items.length} 个已排除节点？`)) return;
+    setBusy('all');
+    try {
+      await api('/api/nodes/excluded', { method: 'DELETE' });
+      setItems([]);
+      await onRestored();
+      onClose();
+      notify('已恢复全部排除节点');
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy('');
+    }
+  };
+  return <Dialog open={open} onOpenChange={value => { if (!value) onClose(); }}>
+    <DialogContent className="max-w-lg">
+      <DialogHeader>
+        <DialogTitle>已排除节点（{items.length}）</DialogTitle>
+        <DialogDescription>被排除的节点不会出现在节点列表或参与检测，点击恢复可重新加回。</DialogDescription>
+      </DialogHeader>
+      <div className="max-h-80 divide-y overflow-y-auto rounded-md border">
+        {items.length === 0 && <div className="py-8 text-center text-sm text-muted-foreground">没有已排除的节点</div>}
+        {items.map(item => <div key={item.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
+          <div className="min-w-0">
+            <div className="truncate font-medium" title={item.name}>{item.name}</div>
+            {item.name !== item.id && <div className="truncate font-mono text-[11px] text-muted-foreground">{item.id}</div>}
+          </div>
+          <Button size="sm" variant="outline" onClick={() => restoreOne(item.id)} disabled={Boolean(busy)}>
+            {busy === item.id ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}恢复
+          </Button>
+        </div>)}
+      </div>
+      <DialogFooter>
+        {items.length > 0 && <Button type="button" variant="outline" onClick={restoreAll} disabled={Boolean(busy)}>{busy === 'all' ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}全部恢复</Button>}
+        <Button type="button" onClick={onClose}>关闭</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }
 
 // Add (subscription = null) or edit a subscription. Empty refresh interval follows the global setting.
@@ -606,22 +799,56 @@ function SubscriptionDialog({ open, subscription, globalRefresh, onClose, onSave
   </Dialog>;
 }
 
-function ImportDialog({ onAdded }) {
-  const [open, setOpen] = useState(false);
+function ImportDialog({ open, editing, onClose, onSaved, notify }) {
   const [name, setName] = useState('手动导入');
   const [content, setContent] = useState('');
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
-  const inspect = async () => { setBusy(true); try { setPreview(await api('/api/imports/preview', { method: 'POST', body: JSON.stringify({ content }) })); } finally { setBusy(false); } };
-  const submit = async () => { setBusy(true); try { await api('/api/imports', { method: 'POST', body: JSON.stringify({ name, content }) }); setOpen(false); setContent(''); setPreview(null); await onAdded(); } finally { setBusy(false); } };
-  return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger asChild><Button variant="outline"><Import />导入节点</Button></DialogTrigger>
+  useEffect(() => {
+    if (!open) return;
+    setPreview(null);
+    if (editing) {
+      setName(editing.name || '手动导入');
+      setContent('');
+      setBusy(true);
+      api(`/api/imports/${editing.id}`)
+        .then(data => setContent(data.import?.content || ''))
+        .catch(error => notify(error.message, true))
+        .finally(() => setBusy(false));
+    } else {
+      setName('手动导入');
+      setContent('');
+    }
+  }, [open, editing?.id]);
+  const inspect = async () => {
+    setBusy(true);
+    try { setPreview(await api('/api/imports/preview', { method: 'POST', body: JSON.stringify({ content }) })); }
+    catch (error) { notify(error.message, true); }
+    finally { setBusy(false); }
+  };
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await api(editing ? `/api/imports/${editing.id}` : '/api/imports', {
+        method: editing ? 'PATCH' : 'POST',
+        body: JSON.stringify({ name, content })
+      });
+      onClose();
+      await onSaved();
+      notify(editing ? '导入已保存' : '节点已导入');
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Dialog open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <DialogContent className="max-w-2xl">
-      <DialogHeader><DialogTitle>导入节点</DialogTitle><DialogDescription>支持 VMess、VLESS、Trojan、Shadowsocks、Hysteria2/Hy2、TUIC 链接或 Clash YAML。</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{editing ? '编辑导入节点' : '导入节点'}</DialogTitle><DialogDescription>支持 VMess、VLESS、Trojan、Shadowsocks、Hysteria2/Hy2、TUIC 链接或 Clash YAML。</DialogDescription></DialogHeader>
       <label className="grid gap-2 text-sm font-medium">名称<Input value={name} onChange={event => setName(event.target.value)} /></label>
-      <label className="grid gap-2 text-sm font-medium">节点内容<Textarea value={content} onChange={event => { setContent(event.target.value); setPreview(null); }} placeholder="vless://...&#10;hy2://..." /></label>
+      <label className="grid gap-2 text-sm font-medium">节点内容<Textarea rows={8} className="font-mono text-xs" value={content} onChange={event => { setContent(event.target.value); setPreview(null); }} placeholder="vless://...&#10;hy2://..." /></label>
       {preview && <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm"><span className="font-medium">识别 {preview.nodeCount} 个节点</span>{preview.errors.length > 0 && <span className="ml-2 text-amber-700">{preview.errors.length} 行未识别</span>}</div>}
-      <DialogFooter><Button variant="outline" onClick={inspect} disabled={busy || !content}>{busy ? <LoaderCircle className="animate-spin" /> : <Search />}预检</Button><Button onClick={submit} disabled={busy || !content || (preview && preview.nodeCount === 0)}>导入</Button></DialogFooter>
+      <DialogFooter><Button type="button" variant="outline" onClick={onClose}>取消</Button><Button type="button" variant="outline" onClick={inspect} disabled={busy || !content}>{busy ? <LoaderCircle className="animate-spin" /> : <Search />}预检</Button><Button type="button" onClick={submit} disabled={busy || !content || (preview && preview.nodeCount === 0)}>{editing ? '保存' : '导入'}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }
@@ -636,7 +863,17 @@ function SourcesView({ subscriptions, imports, sourceStatus, globalRefresh, relo
   const statusById = new Map(sourceStatus.map(item => [item.id, item]));
   const [busy, setBusy] = useState('');
   const [dialog, setDialog] = useState(null);
-  const toggle = async item => { try { await api(`/api/subscriptions/${item.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: item.enabled === false }) }); await reload(); } catch (error) { notify(error.message, true); } };
+  const [importDialog, setImportDialog] = useState(null);
+  const toggle = async item => {
+    const isSub = item.kind === '订阅';
+    try {
+      await api(isSub ? `/api/subscriptions/${item.id}` : `/api/imports/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: item.enabled === false })
+      });
+      await reload();
+    } catch (error) { notify(error.message, true); }
+  };
   const removeSubscription = async item => { if (!confirm(`删除订阅“${item.name}”？`)) return; try { await api(`/api/subscriptions/${item.id}`, { method: 'DELETE' }); await reload(); } catch (error) { notify(error.message, true); } };
   const removeImport = async item => { if (!confirm(`删除导入“${item.name}”？`)) return; try { await api(`/api/imports/${item.id}`, { method: 'DELETE' }); await reload(); } catch (error) { notify(error.message, true); } };
   const refresh = async item => {
@@ -655,26 +892,28 @@ function SourcesView({ subscriptions, imports, sourceStatus, globalRefresh, relo
   return <div>
     <PageHeader title="来源" description={`${rows.length} 个来源 · 订阅默认每 ${globalRefresh} 分钟自动刷新，可在每个订阅里单独设置`} actions={<>
       <Button variant="outline" onClick={refreshAll} disabled={Boolean(busy) || subscriptions.length === 0}>{busy === 'all' ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}全部刷新</Button>
-      <ImportDialog onAdded={reload} />
+      <Button variant="outline" onClick={() => setImportDialog({ editing: null })}><Import />导入节点</Button>
       <Button onClick={() => setDialog({ subscription: null })}><Plus />添加订阅</Button>
     </>} />
-    <div className="overflow-x-auto rounded-lg border bg-card shadow-sm"><table className="w-full min-w-[900px] text-sm">
-      <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-3 py-2.5 font-medium">名称</th><th className="px-3 py-2.5 font-medium">类型</th><th className="px-3 py-2.5 font-medium">节点</th><th className="px-3 py-2.5 font-medium">拉取状态</th><th className="px-3 py-2.5 font-medium">上次更新</th><th className="px-3 py-2.5 font-medium">自动刷新</th><th className="px-3 py-2.5 font-medium">启用</th><th className="px-3 py-2.5 text-right font-medium">操作</th></tr></thead>
-      <tbody>{rows.length === 0 && <EmptyRow columns={8}>尚未添加节点来源</EmptyRow>}{rows.map(item => { const health = statusById.get(item.id); const isSub = item.kind === '订阅'; return <tr key={item.id} className="border-t hover:bg-muted/35">
+    <div className="overflow-x-auto rounded-lg border bg-card shadow-sm"><table className="w-full min-w-[980px] text-sm">
+      <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-3 py-2.5 font-medium">名称</th><th className="px-3 py-2.5 font-medium">类型</th><th className="px-3 py-2.5 font-medium">节点</th><th className="px-3 py-2.5 font-medium">流量 / 到期</th><th className="px-3 py-2.5 font-medium">拉取状态</th><th className="px-3 py-2.5 font-medium">上次更新</th><th className="px-3 py-2.5 font-medium">自动刷新</th><th className="px-3 py-2.5 font-medium">启用</th><th className="px-3 py-2.5 text-right font-medium">操作</th></tr></thead>
+      <tbody>{rows.length === 0 && <EmptyRow columns={9}>尚未添加节点来源</EmptyRow>}{rows.map(item => { const health = statusById.get(item.id); const isSub = item.kind === '订阅'; return <tr key={item.id} className="border-t hover:bg-muted/35">
         <td className="px-3 py-3"><div className="font-medium">{item.name}</div>{item.url && <div className="mt-0.5 max-w-52 truncate text-xs text-muted-foreground" title={item.url}>{item.url}</div>}</td>
         <td className="px-3 py-3"><Badge variant="outline">{item.kind}</Badge></td><td className="px-3 py-3 tabular-nums">{health?.nodeCount ?? item.nodeCount ?? '-'}{health?.retiredCount ? <div className="whitespace-nowrap text-xs text-muted-foreground">另 {health.retiredCount} 个已移除</div> : null}</td>
-        <td className="px-3 py-3">{health ? <Tooltip content={health.ok ? '最近一次拉取成功' : `${health.error || '失败'}${health.stale ? '\n沿用上次成功拉取的节点' : ''}`}><span className="inline-flex"><Badge variant={health.ok ? 'success' : 'danger'} className="max-w-32 truncate">{health.ok ? '正常' : health.stale ? '失败，沿用旧节点' : health.error || '失败'}</Badge></span></Tooltip> : <span className="text-muted-foreground">{isSub && item.enabled === false ? '已停用' : '待加载'}</span>}</td>
-        <td className="whitespace-nowrap px-3 py-3 tabular-nums text-muted-foreground">{isSub ? formatTime(health?.lastSuccessAt) : '-'}</td>
+        <td className="px-3 py-3">{isSub ? <QuotaCell userinfo={health?.userinfo} /> : <span className="text-muted-foreground">-</span>}</td>
+        <td className="px-3 py-3">{health ? <Tooltip content={health.ok ? '最近一次拉取成功' : `${health.error || '失败'}${health.stale ? '\n沿用上次成功拉取的节点' : ''}`}><span className="inline-flex"><Badge variant={health.ok ? 'success' : 'danger'} className="max-w-32 truncate">{health.ok ? '正常' : health.stale ? '失败，沿用旧节点' : health.error || '失败'}</Badge></span></Tooltip> : <span className="text-muted-foreground">{item.enabled === false ? '已停用' : '待加载'}</span>}</td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums text-muted-foreground">{isSub ? formatTime(health?.lastSuccessAt) : formatTime(item.addedAt)}</td>
         <td className="whitespace-nowrap px-3 py-3">{isSub ? <><div>{refreshLabel(item, globalRefresh)}</div>{health?.nextRefreshAt && item.enabled !== false && <div className="mt-0.5 text-xs tabular-nums text-muted-foreground">下次 {formatTime(health.nextRefreshAt)}</div>}</> : <span className="text-muted-foreground">-</span>}</td>
-        <td className="px-3 py-3">{isSub ? <Switch checked={item.enabled !== false} onCheckedChange={() => toggle(item)} aria-label="切换订阅" /> : <span className="text-muted-foreground">-</span>}</td>
+        <td className="px-3 py-3"><Switch checked={item.enabled !== false} onCheckedChange={() => toggle(item)} aria-label={`切换${item.kind} ${item.name}`} /></td>
         <td className="px-3 py-3"><div className="flex justify-end gap-1">
           {isSub && <Button size="sm" variant="outline" onClick={() => refresh(item)} disabled={Boolean(busy) || item.enabled === false}>{busy === item.id ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}刷新</Button>}
-          {isSub && <Button size="sm" variant="ghost" onClick={() => setDialog({ subscription: item })}><Pencil />编辑</Button>}
+          <Button size="sm" variant="ghost" onClick={() => isSub ? setDialog({ subscription: item }) : setImportDialog({ editing: item })}><Pencil />编辑</Button>
           <Button size="sm" variant="ghost" className="text-red-700 hover:text-red-800" onClick={() => isSub ? removeSubscription(item) : removeImport(item)}><Trash2 />删除</Button>
         </div></td>
       </tr>; })}</tbody>
     </table></div>
     <SubscriptionDialog open={Boolean(dialog)} subscription={dialog?.subscription || null} globalRefresh={globalRefresh} onClose={() => setDialog(null)} onSaved={reload} notify={notify} />
+    <ImportDialog open={Boolean(importDialog)} editing={importDialog?.editing || null} onClose={() => setImportDialog(null)} onSaved={reload} notify={notify} />
   </div>;
 }
 
@@ -685,8 +924,33 @@ function ChannelHeader({ icon: Icon, name, detail, enabled, onEnabledChange }) {
   </div>;
 }
 
+// When node state turns into a notification. Every alert of one check round is sent as one message.
+function AlertRules({ form, setForm }) {
+  const set = (key, value) => setForm({ ...form, [key]: value });
+  const interval = Number(form.checkIntervalMinutes) || 5;
+  const failures = Number(form.failureThreshold) || 2;
+  const successes = Number(form.recoveryThreshold) || 2;
+  const flapOn = form.flapDetection !== false;
+  return <div className="mt-6 grid gap-5 border-t pt-6">
+    <div className="grid gap-1"><div className="flex items-center gap-2 text-sm font-semibold"><Bell className="size-4" />告警规则</div>
+      <p className="text-xs text-muted-foreground">一轮检测里所有节点、所有探针的变化合并成一条消息。离线告警会附上原因诊断（入口域名能否解析、端口能否连通）、离线起始时间、离线前的延迟和在线率。</p></div>
+    <div className="grid gap-5 sm:grid-cols-2">
+      <label className="grid gap-2 text-sm font-medium">连续失败几次才发离线告警<Input type="number" min="1" max="10" value={form.failureThreshold ?? 2} onChange={e => set('failureThreshold', Number(e.target.value))} /><span className="text-xs font-normal text-muted-foreground">约 {failures * interval} 分钟没恢复才提醒</span></label>
+      <label className="grid gap-2 text-sm font-medium">连续成功几次才发恢复通知<Input type="number" min="1" max="10" value={form.recoveryThreshold ?? 2} onChange={e => set('recoveryThreshold', Number(e.target.value))} disabled={form.notifyRecovery === false} /><span className="text-xs font-normal text-muted-foreground">只恢复一下又掉线的节点不会发「恢复」再发「离线」</span></label>
+    </div>
+    <label className="flex items-start justify-between gap-4 rounded-md border px-4 py-3"><span className="grid gap-1"><span className="text-sm font-medium">发送恢复通知</span><span className="text-xs text-muted-foreground">关闭后只在节点离线时提醒，恢复只记录到日志。</span></span><Switch checked={form.notifyRecovery !== false} onCheckedChange={value => set('notifyRecovery', value)} aria-label="发送恢复通知" /></label>
+    <div className="grid gap-4 rounded-md border px-4 py-3">
+      <label className="flex items-start justify-between gap-4"><span className="grid gap-1"><span className="text-sm font-medium">抖动抑制</span><span className="text-xs text-muted-foreground">节点在 {form.flapWindowMinutes ?? 60} 分钟内掉线 {form.flapCount ?? 3} 次，只发一条「频繁掉线」，之后暂停它的提醒；连续 {form.flapWindowMinutes ?? 60} 分钟没有状态变化后，再发一条它最终是在线还是离线。</span></span><Switch checked={flapOn} onCheckedChange={value => set('flapDetection', value)} aria-label="抖动抑制" /></label>
+      {flapOn && <div className="grid gap-4 sm:grid-cols-2">
+        <label className="grid gap-2 text-sm font-medium">观察窗口（分钟）<Input type="number" min="10" max="1440" value={form.flapWindowMinutes ?? 60} onChange={e => set('flapWindowMinutes', Number(e.target.value))} /></label>
+        <label className="grid gap-2 text-sm font-medium">窗口内掉线几次算抖动<Input type="number" min="2" max="10" value={form.flapCount ?? 3} onChange={e => set('flapCount', Number(e.target.value))} /></label>
+      </div>}
+    </div>
+  </div>;
+}
+
 function SettingsView({ config, notifications, onSaved, notify }) {
-  const defaultMonitoring = { checkIntervalMinutes: 5, timeoutSeconds: 10, retryAttempts: 1, failureThreshold: 2, subscriptionRefreshMinutes: 30, pruneRemovedNodes: false, customHealthCheckUrl: '', unifiedDelay: true };
+  const defaultMonitoring = { checkIntervalMinutes: 5, timeoutSeconds: 10, retryAttempts: 1, failureThreshold: 2, recoveryThreshold: 2, notifyRecovery: true, flapDetection: true, flapCount: 3, flapWindowMinutes: 60, subscriptionRefreshMinutes: 30, pruneRemovedNodes: false, customHealthCheckUrl: '', unifiedDelay: true };
   const [monitoringForm, setMonitoringForm] = useState(config || defaultMonitoring);
   const [channels, setChannels] = useState({
     bark: { enabled: false, url: '' },
@@ -727,7 +991,7 @@ function SettingsView({ config, notifications, onSaved, notify }) {
   };
   const saveMonitoring = async event => {
     event.preventDefault(); setSaving('monitoring');
-    try { await api('/api/system/monitoring', { method: 'PUT', body: JSON.stringify(monitoringForm) }); notify('检测设置已保存'); await onSaved(); }
+    try { await api('/api/system/monitoring', { method: 'PUT', body: JSON.stringify(monitoringForm) }); notify('检测与告警设置已保存'); await onSaved(); }
     catch (error) { notify(error.message, true); }
     finally { setSaving(''); }
   };
@@ -750,13 +1014,13 @@ function SettingsView({ config, notifications, onSaved, notify }) {
         <label className="grid gap-2 text-sm font-medium">周期（分钟）<Input type="number" min="1" value={monitoringForm.checkIntervalMinutes ?? 5} onChange={e => setMonitoringForm({ ...monitoringForm, checkIntervalMinutes: Number(e.target.value) })} /></label>
         <label className="grid gap-2 text-sm font-medium">超时（秒，最多 10）<Input type="number" min="1" max="10" value={monitoringForm.timeoutSeconds ?? 10} onChange={e => setMonitoringForm({ ...monitoringForm, timeoutSeconds: Number(e.target.value) })} /></label>
         <label className="grid gap-2 text-sm font-medium">失败重试（次，0-3）<Input type="number" min="0" max="3" value={monitoringForm.retryAttempts ?? 1} onChange={e => setMonitoringForm({ ...monitoringForm, retryAttempts: Number(e.target.value) })} /></label>
-        <label className="grid gap-2 text-sm font-medium">连续失败多少次才告警<Input type="number" min="1" max="10" value={monitoringForm.failureThreshold ?? 2} onChange={e => setMonitoringForm({ ...monitoringForm, failureThreshold: Number(e.target.value) })} /></label>
         <label className="grid gap-2 text-sm font-medium">订阅自动刷新（分钟）<Input type="number" min="1" value={monitoringForm.subscriptionRefreshMinutes ?? 30} onChange={e => setMonitoringForm({ ...monitoringForm, subscriptionRefreshMinutes: Number(e.target.value) })} /></label>
         <label className="flex items-start justify-between gap-4 rounded-md border px-4 py-3 sm:col-span-3"><span className="grid gap-1"><span className="text-sm font-medium">订阅更新后自动删除已不存在的节点</span><span className="text-xs text-muted-foreground">关闭时，订阅里消失的节点保留在列表中并标记“已不在订阅中”，不再检测、不发告警。</span></span><Switch checked={monitoringForm.pruneRemovedNodes === true} onCheckedChange={value => setMonitoringForm({ ...monitoringForm, pruneRemovedNodes: value })} aria-label="订阅更新后自动删除已不存在的节点" /></label>
         <label className="flex items-start justify-between gap-4 rounded-md border px-4 py-3 sm:col-span-3"><span className="grid gap-1"><span className="text-sm font-medium">使用 1-RTT 延迟</span><span className="text-xs text-muted-foreground">只计一次请求往返，不含经代理建连和 TLS 握手，与 mihomo 的 unified-delay（Clash Party 的“使用 1-RTT 延迟测试”）相同口径。关闭时显示含建连的 HTTP 延迟；HTTPS 探测地址还要多一次 TLS 握手，数值会明显偏高。在线判定不受影响。</span></span><Switch checked={monitoringForm.unifiedDelay !== false} onCheckedChange={value => setMonitoringForm({ ...monitoringForm, unifiedDelay: value })} aria-label="使用 1-RTT 延迟" /></label>
         <label className="grid gap-2 text-sm font-medium sm:col-span-3">探测地址（留空使用默认 gstatic generate_204）<Input type="url" placeholder="http://www.gstatic.com/generate_204" value={monitoringForm.customHealthCheckUrl ?? ''} onChange={e => setMonitoringForm({ ...monitoringForm, customHealthCheckUrl: e.target.value })} /></label>
       </div>
-      <Button className="mt-6" type="submit" disabled={Boolean(saving)}>{saving === 'monitoring' ? <LoaderCircle className="animate-spin" /> : <Check />}保存检测设置</Button>
+      <AlertRules form={monitoringForm} setForm={setMonitoringForm} />
+      <Button className="mt-6" type="submit" disabled={Boolean(saving)}>{saving === 'monitoring' ? <LoaderCircle className="animate-spin" /> : <Check />}保存检测与告警设置</Button>
     </form>
 
     <BackendsSection notify={notify} />
@@ -764,6 +1028,7 @@ function SettingsView({ config, notifications, onSaved, notify }) {
 
     <section className="rounded-lg border bg-card px-6 pt-6 shadow-sm">
       <div className="mb-2 flex items-center gap-2"><Bell className="size-4" /><h2 className="text-base font-semibold">状态告警</h2></div>
+      <p className="mb-5 text-sm text-muted-foreground">何时提醒见上方「告警规则」。「保存并测试」会发送一条示例离线告警，可以直接看到实际消息的格式。</p>
       <div className="divide-y border-t">
         <div className="py-6">
           <ChannelHeader icon={Smartphone} name="Bark" detail={channels.bark.urlConfigured ? '推送地址已配置' : 'iPhone 推送'} enabled={channels.bark.enabled} onEnabledChange={enabled => updateChannel('bark', { enabled })} />
@@ -800,13 +1065,17 @@ function App() {
   const [summary, setSummary] = useState({ total: 0, online: 0, offline: 0, pending: 0 });
   const [subscriptions, setSubscriptions] = useState([]);
   const [imports, setImports] = useState([]);
-  const [system, setSystem] = useState({ sourceStatus: [], jobs: {}, engineReady: false, unlock: { columns: [] } });
+  const [system, setSystem] = useState({ sourceStatus: [], jobs: {}, engineReady: false, excludedCount: 0, unlock: { columns: [] } });
   const [monitoring, setMonitoring] = useState(null);
   const [notifications, setNotifications] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [regionFilter, setRegionFilter] = useState('all');
+  const [sortBy, setSortBy] = useState(() => readStored('nw-sort', 'default'));
+  const [excludedOpen, setExcludedOpen] = useState(false);
+  const [deepUseSelected, setDeepUseSelected] = useState(false);
   const [busy, setBusy] = useState('');
   const [view, setView] = useState(() => (VIEWS.some(item => item.id === readStored('nw-view', '')) ? readStored('nw-view', '') : 'nodes'));
   const [message, setMessage] = useState(null);
@@ -814,9 +1083,15 @@ function App() {
   const [probes, setProbes] = useState([]);
   const [probeId, setProbeId] = useState(() => readStored('nw-probe', ''));
   const [activeProbe, setActiveProbe] = useState(null);
+  const notifyTimer = useRef(null);
 
-  const notify = (text, error = false) => { setMessage({ text, error }); setTimeout(() => setMessage(null), 3500); };
+  const notify = (text, error = false) => {
+    if (notifyTimer.current) clearTimeout(notifyTimer.current);
+    setMessage({ text, error });
+    notifyTimer.current = setTimeout(() => setMessage(null), 3500);
+  };
   const chooseProbe = id => { setProbeId(id); writeStored('nw-probe', id); };
+  const chooseSort = value => { setSortBy(value); writeStored('nw-sort', value); };
   const chooseView = id => { setView(id); writeStored('nw-view', id); window.scrollTo(0, 0); };
   const load = async (probe = probeId) => {
     const nodeRequest = api(`/api/nodes/public${probe ? `?probe=${encodeURIComponent(probe)}` : ''}`).catch(error => {
@@ -850,34 +1125,110 @@ function App() {
   useEffect(() => {
     if (auth.authenticated) load(probeId).catch(error => notify(error.message, true));
   }, [auth.authenticated, probeId]);
+  const jobRunning = system.jobs?.media?.status === 'running' || system.jobs?.health?.status === 'running';
   useEffect(() => {
     if (!auth.authenticated) return undefined;
-    const timer = setInterval(() => load(probeId).catch(() => {}), system.jobs?.media?.status === 'running' ? 2500 : 12000);
+    const timer = setInterval(() => load(probeId).catch(() => {}), jobRunning ? 2500 : 12000);
     return () => clearInterval(timer);
-  }, [auth.authenticated, system.jobs?.media?.status, probeId]);
+  }, [auth.authenticated, jobRunning, probeId]);
 
+  const oneRtt = monitoring?.unifiedDelay !== false;
   const sources = useMemo(() => Array.from(new Set(nodes.map(item => item.node.subscription))).sort(), [nodes]);
-  const filtered = useMemo(() => nodes.filter(item => {
+  const regions = useMemo(() => Array.from(new Set(nodes.map(item => item.node.region || item.media?.exit?.region).filter(Boolean))).sort(), [nodes]);
+  const mismatchCount = useMemo(() => nodes.filter(item => item.node.region && item.media?.exit?.region && item.node.region !== item.media.exit.region).length, [nodes]);
+  const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return (!query || `${item.node.name} ${item.node.server} ${item.node.protocol}`.toLowerCase().includes(query))
-      && (sourceFilter === 'all' || item.node.subscription === sourceFilter)
-      && (statusFilter === 'all'
-        || (statusFilter === 'retired' && item.node.retired)
-        || (statusFilter === 'lost' && Object.values(item.media?.services || {}).some(value => value?.lostSince))
-        || (!item.node.retired && ((statusFilter === 'online' && item.online === true)
-          || (statusFilter === 'offline' && item.online === false)
-          || (statusFilter === 'pending' && item.online == null))));
-  }), [nodes, search, sourceFilter, statusFilter]);
+    const list = nodes.filter(item => {
+      const shownRegion = item.node.region || item.media?.exit?.region || '';
+      const isMismatch = Boolean(item.node.region && item.media?.exit?.region && item.node.region !== item.media.exit.region);
+      return (!query || `${item.node.name} ${item.node.server} ${item.node.protocol} ${shownRegion}`.toLowerCase().includes(query))
+        && (sourceFilter === 'all' || item.node.subscription === sourceFilter)
+        && (regionFilter === 'all'
+          || (regionFilter === 'mismatch' && isMismatch)
+          || shownRegion === regionFilter
+          || item.media?.exit?.region === regionFilter)
+        && (statusFilter === 'all'
+          || (statusFilter === 'retired' && item.node.retired)
+          || (statusFilter === 'lost' && Object.values(item.media?.services || {}).some(value => value?.lostSince))
+          || (!item.node.retired && ((statusFilter === 'online' && item.online === true)
+            || (statusFilter === 'offline' && item.online === false)
+            || (statusFilter === 'pending' && item.online == null))));
+    });
+    if (sortBy === 'default') return list;
+    return [...list].sort((a, b) => {
+      if (sortBy === 'latency-asc') {
+        const da = a.online ? (mainDelay(a, oneRtt) ?? 999999) : 999999;
+        const db = b.online ? (mainDelay(b, oneRtt) ?? 999999) : 999999;
+        return da - db;
+      }
+      if (sortBy === 'uptime-desc') {
+        const ua = a.uptime?.['24h']?.totalChecks ? a.uptime['24h'].uptimePercentage : -1;
+        const ub = b.uptime?.['24h']?.totalChecks ? b.uptime['24h'].uptimePercentage : -1;
+        return ub - ua;
+      }
+      if (sortBy === 'uptime-asc') {
+        const ua = a.uptime?.['24h']?.totalChecks ? a.uptime['24h'].uptimePercentage : 101;
+        const ub = b.uptime?.['24h']?.totalChecks ? b.uptime['24h'].uptimePercentage : 101;
+        return ua - ub;
+      }
+      if (sortBy === 'name') {
+        return String(a.node.name || '').localeCompare(String(b.node.name || ''), 'zh-CN');
+      }
+      if (sortBy === 'region') {
+        const ra = a.node.region || a.media?.exit?.region || 'ZZ';
+        const rb = b.node.region || b.media?.exit?.region || 'ZZ';
+        return ra.localeCompare(rb) || String(a.node.name || '').localeCompare(String(b.node.name || ''), 'zh-CN');
+      }
+      return 0;
+    });
+  }, [nodes, search, sourceFilter, regionFilter, statusFilter, sortBy, oneRtt]);
   const mediaJob = system.jobs?.media;
+  const healthJob = system.jobs?.health;
   const lastCheck = nodes.map(item => item.lastCheck).filter(Boolean).sort().at(-1);
   const lostCount = nodes.filter(item => Object.values(item.media?.services || {}).some(value => value?.lostSince)).length;
-  const oneRtt = monitoring?.unifiedDelay !== false;
   const avgLatency = nodes.filter(item => item.online && mainDelay(item, oneRtt)).reduce((sum, item, _, all) => sum + mainDelay(item, oneRtt) / all.length, 0);
 
-  const healthCheck = async () => { setBusy('health'); try { await api('/api/nodes/check', { method: 'POST', body: '{}' }); await load(); notify('连通性检测完成'); } catch (error) { notify(error.message, true); } finally { setBusy(''); } };
+  const healthCheck = async () => {
+    setBusy('health');
+    try {
+      const payload = selected.size > 0 ? { nodeIds: [...selected], probeId: activeProbe?.id || null } : {};
+      await api('/api/nodes/check', { method: 'POST', body: JSON.stringify(payload) });
+      await load();
+      notify(selected.size > 0 ? `已完成 ${selected.size} 个节点的延迟检测` : '连通性检测完成');
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy('');
+    }
+  };
   const mediaCheck = async () => { setBusy('media'); try { await api('/api/nodes/media-check', { method: 'POST', body: JSON.stringify({ nodeIds: [...selected], probeId: activeProbe?.id || null }) }); await load(); notify(selected.size ? `已提交 ${selected.size} 个节点` : '已提交全部节点'); } catch (error) { notify(error.message, true); } finally { setBusy(''); } };
-  const exclude = async node => { if (!confirm(`排除节点“${node.name}”？`)) return; try { await api(`/api/nodes/${node.id}`, { method: 'DELETE' }); await load(); } catch (error) { notify(error.message, true); } };
+  const exclude = async node => {
+    if (!confirm(`排除节点“${node.name}”？（可在已排除列表中随时恢复）`)) return;
+    try {
+      await api(`/api/nodes/${node.id}`, { method: 'DELETE' });
+      setSelected(current => { const next = new Set(current); next.delete(node.id); return next; });
+      await load();
+      notify(`已排除“${node.name}”`);
+    } catch (error) { notify(error.message, true); }
+  };
+  const batchExclude = async () => {
+    if (!selected.size || !confirm(`排除选中的 ${selected.size} 个节点？（可在已排除列表中随时恢复）`)) return;
+    setBusy('exclude');
+    try {
+      const count = selected.size;
+      await api('/api/nodes/batch-exclude', { method: 'POST', body: JSON.stringify({ nodeIds: [...selected] }) });
+      setSelected(new Set());
+      await load();
+      notify(`已排除 ${count} 个节点`);
+    } catch (error) { notify(error.message, true); }
+    finally { setBusy(''); }
+  };
   const select = id => setSelected(current => { const next = new Set(current); next.has(id) ? next.delete(id) : next.add(id); return next; });
+  const selectAll = (ids, check) => setSelected(current => {
+    const next = new Set(current);
+    for (const id of ids) { if (check) next.add(id); else next.delete(id); }
+    return next;
+  });
   const logout = async () => {
     try { await api('/api/auth/logout', { method: 'POST', body: '{}' }); } catch {}
     setAuth(current => ({ ...current, authenticated: false, username: null }));
@@ -890,10 +1241,13 @@ function App() {
 
   const current = VIEWS.find(item => item.id === view) || VIEWS[0];
   const mediaRunning = mediaJob?.status === 'running';
+  const healthRunning = healthJob?.status === 'running';
   const pages = {
     nodes: <>
       <PageHeader title="节点" description={`${summary.total} 个节点${summary.retired ? `，另有 ${summary.retired} 个已不在订阅中` : ''} · 最近检测 ${formatTime(lastCheck)}`} actions={<>
-        <Button variant="outline" onClick={healthCheck} disabled={Boolean(busy)}>{busy === 'health' ? <LoaderCircle className="animate-spin" /> : <Gauge />}检测延迟</Button>
+        {selected.size > 0 && <Button variant="outline" className="text-red-700 hover:text-red-800" onClick={batchExclude} disabled={Boolean(busy)}><EyeOff />排除选中（{selected.size}）</Button>}
+        {selected.size > 0 && <Button variant="outline" onClick={() => { setDeepUseSelected(true); chooseView('deep'); }}><Zap />深度测试选中（{selected.size}）</Button>}
+        <Button variant="outline" onClick={healthCheck} disabled={Boolean(busy) || healthRunning}>{busy === 'health' || healthRunning ? <LoaderCircle className="animate-spin" /> : <Gauge />}{selected.size > 0 ? `检测选中的 ${selected.size} 个延迟` : '检测延迟'}</Button>
         <Button onClick={mediaCheck} disabled={Boolean(busy) || mediaRunning}>{mediaRunning ? <LoaderCircle className="animate-spin" /> : <Play />}{selected.size > 0 ? `检测选中的 ${selected.size} 个节点解锁` : '检测全部节点解锁'}</Button>
       </>} />
       <section className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -902,19 +1256,38 @@ function App() {
         <Metric label="离线" value={summary.offline} detail={summary.pending ? `${summary.pending} 个待检测` : '最近一轮检测'} tone={summary.offline ? 'text-red-700' : ''} />
         <Metric label="平均延迟" value={avgLatency ? `${Math.round(avgLatency)} ms` : '-'} detail={oneRtt ? '1-RTT 延迟' : 'HTTP 延迟（含建连）'} />
       </section>
+      {healthRunning && <div className="mb-5 rounded-lg border bg-card p-4 shadow-sm"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">正在检测节点延迟与连通性</span></span><span className="ml-4 shrink-0 font-mono text-xs">{healthJob.completed}/{healthJob.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${healthJob.total ? healthJob.completed / healthJob.total * 100 : 0}%` }} /></div></div>}
       {mediaRunning && <div className="mb-5 rounded-lg border bg-card p-4 shadow-sm"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">{probes.length > 1 && mediaJob.probeId ? `${probes.find(item => item.id === mediaJob.probeId)?.name || mediaJob.probeId} · ` : ''}正在检测解锁：{mediaJob.currentNode || '节点'}</span></span><span className="ml-4 shrink-0 font-mono text-xs">{mediaJob.completed}/{mediaJob.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${mediaJob.total ? mediaJob.completed / mediaJob.total * 100 : 0}%` }} /></div></div>}
       {lostCount > 0 && statusFilter !== 'lost' && <button type="button" onClick={() => setStatusFilter('lost')} className="mb-4 flex w-full items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-left text-sm text-red-800 hover:bg-red-100/70"><span className="size-2 rounded-full bg-red-500" />{lostCount} 个节点有服务解锁失效（红点标记），点击只看这些节点</button>}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {probes.length > 1 && <Select aria-label="探针" className="min-w-36" value={activeProbe?.id || ''} onChange={value => { chooseProbe(value); setSelected(new Set()); }}>{probes.filter(item => item.enabled).map(item => <option key={item.id} value={item.id}>{item.name}{!item.online ? '（离线）' : ''}</option>)}</Select>}
-        <div className="relative min-w-56 flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索节点、地址或协议" /></div>
-        <Select className="min-w-36" value={sourceFilter} onChange={setSourceFilter}><option value="all">全部来源</option>{sources.map(source => <option key={source}>{source}</option>)}</Select>
+        <div className="relative min-w-56 flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索节点、地址、地区或协议" /></div>
+        <Select className="min-w-32" value={sourceFilter} onChange={setSourceFilter}><option value="all">全部来源</option>{sources.map(source => <option key={source}>{source}</option>)}</Select>
+        <Select className="min-w-28" value={regionFilter} onChange={setRegionFilter}>
+          <option value="all">全部地区</option>
+          {mismatchCount > 0 && <option value="mismatch">地区不符 ({mismatchCount})</option>}
+          {regions.map(code => <option key={code} value={code}>{regionFlag(code)} {code}</option>)}
+        </Select>
         <Select className="min-w-28" value={statusFilter} onChange={setStatusFilter}><option value="all">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="pending">待检测</option><option value="lost">解锁失效</option><option value="retired">已不在订阅中</option></Select>
-        <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">{selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>取消选择（{selected.size}）</Button>}<span>显示 {filtered.length} / {nodes.length}</span></div>
+        <Select className="min-w-32" value={sortBy} onChange={chooseSort} aria-label="排序方式">
+          <option value="default">默认排序</option>
+          <option value="latency-asc">按延迟（低→高）</option>
+          <option value="uptime-desc">按在线率（高→低）</option>
+          <option value="uptime-asc">按在线率（低→高）</option>
+          <option value="region">按地区</option>
+          <option value="name">按名称</option>
+        </Select>
+        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+          {selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>取消选择（{selected.size}）</Button>}
+          {system.excludedCount > 0 && <Button size="sm" variant="outline" onClick={() => setExcludedOpen(true)}><EyeOff />已排除 {system.excludedCount}</Button>}
+          <span>显示 {filtered.length} / {nodes.length}</span>
+        </div>
       </div>
-      <NodeTable nodes={filtered} columns={system.unlock?.columns || []} selected={selected} onSelect={select} onDelete={exclude} oneRtt={oneRtt} />
+      <NodeTable nodes={filtered} columns={system.unlock?.columns || []} selected={selected} onSelect={select} onSelectAll={selectAll} onDelete={exclude} oneRtt={oneRtt} />
+      <ExcludedNodesDialog open={excludedOpen} onClose={() => setExcludedOpen(false)} onRestored={load} notify={notify} />
     </>,
     sources: <SourcesView subscriptions={subscriptions} imports={imports} sourceStatus={(system.sourceStatus || []).filter(Boolean)} globalRefresh={monitoring?.subscriptionRefreshMinutes ?? 30} reload={load} notify={notify} />,
-    deep: <><PageHeader title="深度测试" description="在指定 miaospeed 后端上跑延迟、测速、拓扑或解锁测试，生成 PNG 报告。" /><DeepTestView subscriptions={subscriptions} imports={imports} notify={notify} /></>,
+    deep: <><PageHeader title="深度测试" description="在指定 miaospeed 后端上跑延迟、测速、拓扑或解锁测试，生成 PNG 报告。" /><DeepTestView subscriptions={subscriptions} imports={imports} nodes={nodes} selectedIds={selected} defaultUseSelected={deepUseSelected} onConsumedSelected={() => setDeepUseSelected(false)} notify={notify} /></>,
     report: <>
       <PageHeader title="检测报告" description={`当前节点矩阵${activeProbe && probes.length > 1 ? ` · ${activeProbe.name}` : ''}`} actions={<><Button variant="outline" onClick={() => setReportKey(Date.now())}><RefreshCw />重新生成</Button><Button asChild><a href={`/api/reports/latest.png${activeProbe ? `?probe=${encodeURIComponent(activeProbe.id)}` : ''}`} download><Download />下载 PNG</a></Button></>} />
       <div className="overflow-auto rounded-lg border bg-card p-3 shadow-sm"><img key={`${reportKey}-${activeProbe?.id || ''}`} src={`/api/reports/latest.png?t=${reportKey}${activeProbe ? `&probe=${encodeURIComponent(activeProbe.id)}` : ''}`} alt="节点检测报告" className="min-w-[900px] max-w-none" /></div>

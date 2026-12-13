@@ -65,3 +65,32 @@ test('saving keeps the previous version as a backup and leaves no temp files', (
   assert.equal(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8')).subscriptions[0].name, 'Second');
   assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
 });
+
+test('excluded nodes store optional human-readable labels and can be restored individually or cleared', () => {
+  const file = path.join(tmpDir(), 'config.json');
+  const manager = new ConfigManager(file);
+  manager.addNodeExclusion('id-1', 'HK 01 (Airport)');
+  manager.addNodeExclusion('id-2');
+  assert.deepEqual(manager.config.excludeNodes, ['id-1', 'id-2']);
+  assert.deepEqual(manager.getExcludedNodes(), [
+    { id: 'id-1', name: 'HK 01 (Airport)' },
+    { id: 'id-2', name: 'id-2' }
+  ]);
+  assert.equal(manager.removeNodeExclusion('id-1'), true);
+  assert.equal(manager.removeNodeExclusion('nonexistent'), false);
+  assert.deepEqual(manager.getExcludedNodes(), [{ id: 'id-2', name: 'id-2' }]);
+  manager.clearNodeExclusions();
+  assert.deepEqual(manager.getExcludedNodes(), []);
+});
+
+test('imports can be updated and toggled via updateImport', () => {
+  const file = path.join(tmpDir(), 'config.json');
+  const manager = new ConfigManager(file);
+  const created = manager.addImport({ name: 'Initial', content: 'ss://a', nodeCount: 1 });
+  assert.equal(created.enabled, true);
+  const updated = manager.updateImport(created.id, { name: 'Edited', enabled: false, nodeCount: 2 });
+  assert.equal(updated.name, 'Edited');
+  assert.equal(updated.enabled, false);
+  assert.equal(updated.nodeCount, 2);
+  assert.equal(manager.updateImport('missing', { name: 'x' }), null);
+});
