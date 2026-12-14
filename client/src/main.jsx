@@ -1,39 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, ArrowUpDown, Bell, Cable, Check, ChevronDown, Copy, Download, EyeOff, FileImage, Gauge, Globe2, Import, KeyRound,
-  LoaderCircle, LockKeyhole, LockOpen, LogIn, LogOut, Mail, Network, Pencil, Play, Plus, RefreshCw, RotateCcw, ScrollText, Search,
-  Send, Server, Settings2, ShieldCheck, Smartphone, Square, Timer, Trash2, WandSparkles, X, Zap
+  Activity, Bell, Cable, Check, Copy, FileImage, Globe2, Import, KeyRound, LoaderCircle, LockKeyhole, LogIn, LogOut, Mail,
+  Pencil, Play, Plus, RefreshCw, RotateCcw, ScrollText, Search, Send, Settings2, ShieldCheck, Smartphone, Timer, Trash2,
+  WandSparkles, X, Zap
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipProvider } from '@/components/ui/tooltip';
+import { api, backendTypeLabels, EmptyRow, formatTime, PageHeader, readStored, Select, writeStored } from '@/lib/shared';
+import { LatencyPage } from '@/latency';
+import { DeepTestView } from '@/deep-test';
+import { ReportViewer } from '@/report-viewer';
 import './styles.css';
-
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
-  });
-  const data = await response.json();
-  if (!response.ok || data.success === false) {
-    const error = new Error(data.error || `HTTP ${response.status}`);
-    error.status = response.status;
-    if (response.status === 401 && !path.startsWith('/api/auth/')) {
-      window.dispatchEvent(new Event('auth-required'));
-    }
-    throw error;
-  }
-  return data;
-}
-
-function formatTime(value) {
-  if (!value) return '-';
-  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(value));
-}
 
 function formatBytes(bytes) {
   const value = Number(bytes);
@@ -80,99 +62,6 @@ function QuotaCell({ userinfo }) {
   </Tooltip>;
 }
 
-function Metric({ label, value, detail, tone }) {
-  return <div className="min-w-0 rounded-lg border bg-card px-4 py-3.5 shadow-sm">
-    <div className="text-xs font-medium text-muted-foreground">{label}</div>
-    <div className={`mt-1 text-2xl font-semibold tabular-nums ${tone || ''}`}>{value}</div>
-    <div className="mt-0.5 truncate text-xs text-muted-foreground">{detail}</div>
-  </div>;
-}
-
-const unlockVariants = { unlocked: 'success', limited: 'warning', blocked: 'danger', na: 'outline', error: 'outline' };
-const unlockText = { unlocked: '解锁', limited: '受限', blocked: '失败', na: 'N/A', error: '未知' };
-
-function unlockTip(value) {
-  return [
-    value.lostSince ? `原本解锁${value.lostRegion ? ` ${value.lostRegion}` : ''}，${formatTime(value.lostSince)} 起失效` : '',
-    value.text, value.stale ? `（上次成功结果；最近一次：${value.lastError || '失败'}）` : '', value.elapsedMs ? `耗时 ${value.elapsedMs} ms` : ''
-  ].filter(Boolean).join('\n');
-}
-
-// A red dot marks a service that used to be unlocked on this node and is not any more.
-function LostMark({ value, children }) {
-  if (!value?.lostSince) return children;
-  return <span className="relative inline-flex">{children}<span className="absolute -right-1 -top-1 size-2 rounded-full bg-red-500 ring-2 ring-card" aria-label="解锁失效" /></span>;
-}
-
-function ServiceState({ value }) {
-  if (!value) return <span className="text-muted-foreground">-</span>;
-  return <Tooltip content={unlockTip(value) || unlockText[value.status]}>
-    <span className="inline-flex"><LostMark value={value}><Badge variant={unlockVariants[value.status] || 'outline'} className={value.stale ? 'opacity-60' : ''}>{value.status === 'unlocked' && value.region ? value.region : unlockText[value.status] || value.status}</Badge></LostMark></span>
-  </Tooltip>;
-}
-
-function regionFlag(code) {
-  const value = String(code || '').toUpperCase();
-  if (!/^[A-Z]{2}$/.test(value)) return '';
-  return String.fromCodePoint(...[...value].map(char => 0x1F1E6 + char.charCodeAt(0) - 65));
-}
-
-function RegionCell({ node, media }) {
-  const claimed = node.region;
-  const actual = media?.exit?.region;
-  if (!claimed && !actual) return <span className="text-muted-foreground">-</span>;
-  const mismatch = claimed && actual && claimed !== actual;
-  const shown = claimed || actual;
-  const tip = mismatch
-    ? `节点名标注 ${claimed}，但出口 IP 实际在 ${actual}`
-    : claimed ? `来自节点名${node.regionSource === 'flag' ? '中的国旗' : '中的地名'}` : '来自出口 IP';
-  return <Tooltip content={tip}>
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-      <span>{regionFlag(shown)}</span><span className="font-mono text-xs">{shown}</span>
-      {mismatch && <Badge variant="warning">出口 {actual}</Badge>}
-    </span>
-  </Tooltip>;
-}
-
-function RegionalServices({ services }) {
-  const entries = Object.entries(services || {}).filter(([, value]) => value?.regional);
-  if (entries.length === 0) return <span className="text-muted-foreground">-</span>;
-  return <div className="flex flex-wrap gap-1.5">
-    {entries.map(([key, value]) => <Tooltip key={key} content={unlockTip(value)}>
-      <span className="inline-flex"><LostMark value={value}><Badge variant={unlockVariants[value.status] || 'outline'} className={value.stale ? 'opacity-60' : ''}>{value.label || key} {value.status === 'unlocked' && value.region ? value.region : unlockText[value.status] || value.status}</Badge></LostMark></span>
-    </Tooltip>)}
-  </div>;
-}
-
-function readStored(key, fallback) {
-  try { return window.localStorage.getItem(key) ?? fallback; } catch { return fallback; }
-}
-
-function readStoredJSON(key) {
-  try { const value = JSON.parse(readStored(key, '{}')); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; }
-}
-
-function writeStored(key, value) {
-  try { window.localStorage.setItem(key, value); } catch { /* storage unavailable */ }
-}
-
-// Main latency: the 1-RTT delay (one request round trip) when that setting is on and miaospeed
-// measured it, otherwise the HTTP delay including connection setup.
-const mainDelay = (status, oneRtt) => (oneRtt && status?.rtt ? status.rtt : status?.responseTime) ?? null;
-
-function ProbeDots({ probes, oneRtt }) {
-  if (!probes?.length) return <span className="text-muted-foreground">-</span>;
-  return <div className="flex items-center gap-1.5">
-    {probes.map(probe => {
-      const tone = probe.online === true ? 'bg-emerald-500' : probe.online === false ? 'bg-red-500' : 'bg-zinc-300';
-      const state = probe.online === true ? `在线 ${mainDelay(probe, oneRtt) ?? '-'} ms` : probe.online === false ? '离线' : '无数据';
-      return <Tooltip key={probe.id} content={`${probe.name}：${state}${probe.lastCheck ? `\n${formatTime(probe.lastCheck)}` : ''}`}>
-        <span className={`inline-block size-2.5 rounded-full ${tone}`} aria-label={`${probe.name} ${state}`} />
-      </Tooltip>;
-    })}
-  </div>;
-}
-
 function CopyField({ label, value, notify }) {
   const copy = async () => {
     try { await navigator.clipboard.writeText(value); notify('已复制'); } catch { notify('复制失败，请手动选择文本', true); }
@@ -182,12 +71,6 @@ function CopyField({ label, value, notify }) {
     <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-3 font-mono text-xs">{value}</pre>
   </div>;
 }
-
-function Select({ value, onChange, children, className = '', ...props }) {
-  return <div className={`relative ${className}`}><select className="h-9 w-full appearance-none rounded-md border bg-background pl-3 pr-8 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-50" value={value} onChange={e => onChange(e.target.value)} {...props}>{children}</select><ChevronDown className="pointer-events-none absolute right-2.5 top-2.5 size-4 text-muted-foreground" /></div>;
-}
-
-const backendTypeLabels = { local: '本机', forward: '正向', reverse: '反向' };
 
 function BackendState({ backend }) {
   if (!backend.enabled) return <Badge variant="outline">已停用</Badge>;
@@ -364,154 +247,6 @@ function BackendsSection({ notify }) {
   </section>;
 }
 
-const presetIcons = { latency: Timer, speed: Gauge, topology: Network, unlock: LockOpen };
-const presetHints = {
-  latency: '延迟RTT / HTTP延迟 / UDP NAT 类型',
-  speed: '单 / 多线程下载、上传测速 + 延迟 + UDP 类型',
-  topology: '入口与出口的地区、ASN、组织，按落地 IP 聚类',
-  unlock: '「设置 → 解锁检测」中选择的服务 + 出口地区，FullTClash 风格连通性报告'
-};
-const speedModeLabels = { 'download-single': '单线程下载', 'download-multi': '多线程下载', 'upload-single': '单线程上传', 'upload-multi': '多线程上传' };
-const statusLabels = { running: '进行中', completed: '完成', failed: '失败', cancelled: '已取消' };
-const statusVariants = { running: 'outline', completed: 'success', failed: 'danger', cancelled: 'warning' };
-
-function DeepTestView({ subscriptions, imports, nodes = [], selectedIds = new Set(), defaultUseSelected = false, onConsumedSelected, notify }) {
-  const [data, setData] = useState({ current: null, history: [], presets: {}, backends: [], downloadSources: [] });
-  const [preset, setPreset] = useState(() => readStored('nw-deep-preset', 'latency'));
-  const [backendId, setBackendId] = useState(() => readStored('nw-deep-backend', ''));
-  const [sourceId, setSourceId] = useState(() => (defaultUseSelected && selectedIds.size > 0 ? '__selected__' : ''));
-  const [include, setInclude] = useState('');
-  const [exclude, setExclude] = useState('');
-  useEffect(() => {
-    if (defaultUseSelected && selectedIds.size > 0) {
-      setSourceId('__selected__');
-      onConsumedSelected?.();
-    }
-  }, [defaultUseSelected, selectedIds.size]);
-  useEffect(() => {
-    if (sourceId === '__selected__' && selectedIds.size === 0) setSourceId('');
-  }, [sourceId, selectedIds.size]);
-  const [speed, setSpeed] = useState(() => {
-    const stored = { duration: 5, multiThreads: 8, downloadSource: 'auto', uploadSource: 'auto', ...readStoredJSON('nw-deep-speed') };
-    return { ...stored, modes: Array.isArray(stored.modes) ? stored.modes.filter(mode => speedModeLabels[mode]) : ['download-single'] };
-  });
-  const toggleMode = mode => setSpeed(s => ({ ...s, modes: s.modes.includes(mode) ? s.modes.filter(item => item !== mode) : [...s.modes, mode] }));
-  const [viewId, setViewId] = useState(null);
-  const [sort, setSort] = useState('');
-  const [busy, setBusy] = useState(false);
-  const running = data.current?.status === 'running';
-  useEffect(() => {
-    if (!running) return;
-    setPreset(data.current.preset);
-    setBackendId(data.current.backend.id);
-  }, [running, data.current?.id]);
-  const load = async () => { try { setData(await api('/api/deep-tests')); } catch (error) { notify(error.message, true); } };
-  useEffect(() => { load(); }, []);
-  useEffect(() => { const timer = setInterval(load, running ? 1500 : 10000); return () => clearInterval(timer); }, [running]);
-  const backends = data.backends.filter(item => item.enabled);
-  const backend = backends.find(item => item.id === backendId) || backends.find(item => item.online) || backends[0];
-  const shown = data.history.find(item => item.id === viewId) || data.history[0];
-  const matchCount = useMemo(() => {
-    const active = nodes.filter(item => !item.node?.retired).map(item => item.node);
-    const compile = pattern => {
-      const trimmed = String(pattern || '').trim();
-      if (!trimmed) return null;
-      try { return new RegExp(trimmed, 'i'); }
-      catch { return new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); }
-    };
-    const inc = compile(include);
-    const exc = compile(exclude);
-    return active.filter(node => {
-      if (sourceId === '__selected__') {
-        if (!selectedIds.has(node.id)) return false;
-      } else if (sourceId && node.source?.id !== sourceId && node.sourceId !== sourceId && node.subscription !== sourceId) {
-        return false;
-      }
-      if (inc && !inc.test(node.name)) return false;
-      if (exc && exc.test(node.name)) return false;
-      return true;
-    }).length;
-  }, [nodes, sourceId, include, exclude, selectedIds]);
-  const start = async () => {
-    if (matchCount === 0) return notify('没有符合筛选条件的节点', true);
-    if (preset === 'speed' && !speed.modes.length) return notify('至少选择一种测速方式', true);
-    if (preset === 'speed' && !confirm(`测速会消耗大量流量（每个节点每轮约 时长 × 带宽，千兆节点 5 秒约 600MB），本次将测试 ${matchCount} 个节点 × ${speed.modes.length} 轮，确定开始？`)) return;
-    setBusy(true);
-    try {
-      writeStored('nw-deep-preset', preset); if (backend) writeStored('nw-deep-backend', backend.id); if (preset === 'speed') writeStored('nw-deep-speed', JSON.stringify(speed));
-      const useSelected = sourceId === '__selected__';
-      await api('/api/deep-tests', {
-        method: 'POST',
-        body: JSON.stringify({
-          preset,
-          backendId: backend?.id,
-          nodeIds: useSelected ? [...selectedIds] : undefined,
-          sourceId: !useSelected && sourceId ? sourceId : undefined,
-          include,
-          exclude,
-          options: preset === 'speed' ? speed : {}
-        })
-      });
-      setViewId(null); await load();
-    } catch (error) { notify(error.message, true); } finally { setBusy(false); }
-  };
-  const cancel = async () => { try { await api(`/api/deep-tests/${data.current.id}/cancel`, { method: 'POST', body: '{}' }); await load(); } catch (error) { notify(error.message, true); } };
-  const remove = async item => { if (!confirm('删除这条测试记录？')) return; try { await api(`/api/deep-tests/${item.id}`, { method: 'DELETE' }); if (viewId === item.id) setViewId(null); await load(); } catch (error) { notify(error.message, true); } };
-  const reportUrl = item => `/api/deep-tests/${item.id}/report.png?t=${encodeURIComponent(item.finishedAt || '')}${sort ? `&sort=${sort}` : ''}`;
-  const sources = [...subscriptions.map(item => ({ id: item.id, name: item.name })), ...imports.map(item => ({ id: item.id, name: item.name }))];
-  const current = data.current;
-  return <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
-    <section className="grid gap-4 rounded-lg border bg-card p-5 shadow-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        {Object.entries(data.presets).map(([key, label]) => { const Icon = presetIcons[key] || Zap; return <Button key={key} variant={preset === key ? 'default' : 'outline'} onClick={() => setPreset(key)} disabled={running}><Icon />{label}</Button>; })}
-        <span className="ml-auto text-xs text-muted-foreground">{presetHints[preset] || ''}</span>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">后端<Select value={backend?.id || ''} onChange={setBackendId} disabled={running}>{backends.length === 0 && <option value="">没有可用后端</option>}{backends.map(item => <option key={item.id} value={item.id}>{item.name}{[item.type !== 'local' && backendTypeLabels[item.type], !item.online && '离线'].filter(Boolean).map(text => `（${text}）`).join('')}</option>)}</Select></label>
-        <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">来源<Select value={sourceId} onChange={setSourceId} disabled={running}><option value="">全部来源</option>{selectedIds.size > 0 && <option value="__selected__">已勾选的节点（{selectedIds.size} 个）</option>}{sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
-        <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">包含（关键字或正则）<Input value={include} onChange={e => setInclude(e.target.value)} placeholder="例如：香港|HK" disabled={running} /></label>
-        <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">排除<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="例如：剩余|到期" disabled={running} /></label>
-      </div>
-      {preset === 'speed' && <div className="grid gap-3">
-        <div className="flex flex-wrap gap-x-5 gap-y-2">{Object.entries(speedModeLabels).map(([mode, label]) => <label key={mode} className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-zinc-900" checked={speed.modes.includes(mode)} onChange={() => toggleMode(mode)} disabled={running} />{mode.endsWith('multi') ? label.replace('多', `${speed.multiThreads || 8} `) : label}</label>)}</div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">每节点每轮时长（秒）<Input type="number" min={1} max={30} value={speed.duration} onChange={e => setSpeed(s => ({ ...s, duration: Number(e.target.value) }))} disabled={running} /></label>
-          <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">多线程数<Input type="number" min={2} max={32} value={speed.multiThreads} onChange={e => setSpeed(s => ({ ...s, multiThreads: Number(e.target.value) }))} disabled={running} /></label>
-          <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">下载测速文件<Select value={speed.downloadSource} onChange={value => setSpeed(s => ({ ...s, downloadSource: value }))} disabled={running}>{(data.downloadSources.length ? data.downloadSources : ['auto']).map(key => <option key={key} value={key}>{{ auto: '自动（微软/谷歌）', fast: 'Fast.com', cloudflare: 'Cloudflare', cachefly: 'CacheFly' }[key] || key}</option>)}</Select></label>
-          <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">上传地址<Select value={speed.uploadSource} onChange={value => setSpeed(s => ({ ...s, uploadSource: value }))} disabled={running}>{(data.uploadSources?.length ? data.uploadSources : ['auto']).map(key => <option key={key} value={key}>{{ auto: '自动（Cloudflare）', cloudflare: 'Cloudflare' }[key] || key}</option>)}</Select></label>
-        </div>
-        {speed.modes.some(mode => mode.startsWith('upload')) && <p className="text-xs text-muted-foreground">上传测速需要后端以 <code className="font-mono">-upload</code> 启动：本机 miaospeed 和面板生成的部署命令已带上；其他后端（例如给 Koipy 用的）请自行加上该参数。</p>}
-      </div>}
-      <div className="flex flex-wrap items-center gap-3">
-        {running ? <Button variant="outline" onClick={cancel}><Square />停止</Button> : <Button onClick={start} disabled={busy || !backend || matchCount === 0}>{busy ? <LoaderCircle className="animate-spin" /> : <Play />}开始测试</Button>}
-        {!running && <span className="text-xs text-muted-foreground">匹配 <span className={`font-medium tabular-nums ${matchCount === 0 ? 'text-red-700' : 'text-foreground'}`}>{matchCount}</span> 个节点</span>}
-        {preset === 'speed' && !running && <span className="text-xs text-amber-700">测速会消耗大量流量，请勿频繁运行</span>}
-      </div>
-      {current && running && <div className="rounded-md border bg-muted/40 p-3"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">{current.backend.name} · {current.label}{current.stage && current.stage.count > 1 ? ` · 第 ${current.stage.index}/${current.stage.count} 轮 ${current.stage.label}` : ''} · {current.current ? `已完成 ${current.current}` : current.queuing ? `排队中（前面 ${current.queuing} 个任务）` : '等待结果'}</span></span><span className="ml-4 shrink-0 font-mono text-xs">{current.completed}/{current.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${current.total ? current.completed / current.total * 100 : 0}%` }} /></div></div>}
-      {current && !running && current.status === 'failed' && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">上次测试失败：{current.error}</div>}
-      {current && current.warnings?.length > 0 && <div className="grid gap-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{current.warnings.map(text => <div key={text}>{text}</div>)}</div>}
-    </section>
-    {shown && <section>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div><h2 className="text-base font-semibold">{shown.label} · {shown.backend.name}</h2><p className="mt-1 text-xs text-muted-foreground">{formatTime(shown.startedAt)} · {shown.nodeCount} 个节点 · {Math.round((shown.durationMs || 0) / 1000)}s{shown.status !== 'completed' ? ` · ${statusLabels[shown.status]} ${shown.completed}/${shown.total}` : ''}</p></div>
-        <div className="flex gap-2">{shown.preset !== 'topology' && <Select value={sort} onChange={setSort} className="w-36"><option value="">订阅原序</option><option value="rtt">按延迟RTT</option><option value="http">按HTTP延迟</option>{shown.preset === 'speed' && <option value="speed">按平均速度</option>}</Select>}<Button asChild><a href={`${reportUrl(shown)}&download=1`} download><Download />下载 PNG</a></Button></div>
-      </div>
-      <div className="overflow-auto rounded-lg border bg-card p-3 shadow-sm"><img key={reportUrl(shown)} src={reportUrl(shown)} alt={`${shown.label}报告`} className="mx-auto max-w-full" /></div>
-    </section>}
-    <section>
-      <h2 className="mb-3 text-base font-semibold">测试记录</h2>
-      <div className="overflow-x-auto rounded-lg border bg-card shadow-sm"><table className="w-full min-w-[640px] text-sm">
-        <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-2.5 font-medium">时间</th><th className="px-4 py-2.5 font-medium">类型</th><th className="px-4 py-2.5 font-medium">后端</th><th className="px-4 py-2.5 font-medium">节点</th><th className="px-4 py-2.5 font-medium">状态</th><th className="px-4 py-2.5 font-medium">耗时</th><th className="px-4 py-2.5 text-right font-medium">操作</th></tr></thead>
-        <tbody>{data.history.length === 0 && <EmptyRow columns={7}>还没有测试记录</EmptyRow>}{data.history.map(item => <tr key={item.id} className={`cursor-pointer border-t hover:bg-muted/40 ${shown?.id === item.id ? 'bg-muted/50' : ''}`} onClick={() => setViewId(item.id)}>
-          <td className="px-4 py-2.5 tabular-nums">{formatTime(item.startedAt)}</td><td className="px-4 py-2.5">{item.label}</td><td className="px-4 py-2.5">{item.backend.name}</td><td className="px-4 py-2.5 tabular-nums">{item.nodeCount}</td>
-          <td className="px-4 py-2.5"><Badge variant={statusVariants[item.status] || 'outline'}>{statusLabels[item.status] || item.status}</Badge></td><td className="px-4 py-2.5 tabular-nums">{Math.round((item.durationMs || 0) / 1000)}s</td>
-          <td className="px-3 py-2.5 text-right" onClick={event => event.stopPropagation()}><Button size="sm" variant="ghost" className="text-red-700 hover:text-red-800" onClick={() => remove(item)}><Trash2 />删除</Button></td>
-        </tr>)}</tbody>
-      </table></div>
-    </section>
-  </div>;
-}
-
 const categoryLabels = { media: '流媒体', ai: 'AI', games: '游戏', network: '网络', search: '搜索', social: '社交' };
 
 function UnlockSection({ notify, onSaved }) {
@@ -571,10 +306,6 @@ function LogsView({ notify }) {
   </div>;
 }
 
-function EmptyRow({ columns, children }) {
-  return <tr><td colSpan={columns} className="h-32 text-center text-sm text-muted-foreground">{children}</td></tr>;
-}
-
 function LoginView({ onAuthenticated }) {
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
@@ -611,96 +342,6 @@ function LoginView({ onAuthenticated }) {
         <Button className="w-full" disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <LogIn />}登录</Button>
       </form>
     </main>
-  </div>;
-}
-
-function NodeState({ status }) {
-  const online = status?.online;
-  if (online == null) return <span className="inline-flex items-center gap-1.5 text-muted-foreground"><span className="size-1.5 rounded-full bg-zinc-400" />待检测</span>;
-  const flapping = status?.flapping === true;
-  const badge = <span className={`inline-flex items-center gap-1.5 ${online ? 'text-emerald-700' : 'text-red-700'}`}><span className={`size-1.5 rounded-full ${online ? 'bg-emerald-500' : 'bg-red-500'}`} />{online ? '在线' : '离线'}{flapping && <Badge variant="warning" className="ml-0.5">抖动</Badge>}</span>;
-  const tip = [
-    !online ? status.diagnosis?.summary || status.error : '',
-    !online ? status.diagnosis?.detail : '',
-    !online && (status.outageStart || status.downSince) ? `${formatTime(status.outageStart || status.downSince)} 起离线` : '',
-    !online && status.consecutiveFailures > 1 ? `连续失败 ${status.consecutiveFailures} 次` : '',
-    flapping ? `频繁掉线（${status.downEvents?.length || 0} 次），已暂停该节点的告警，稳定后恢复` : '',
-    !online && status.lastCheck ? `最近检测：${formatTime(status.lastCheck)}` : ''
-  ].filter(Boolean).join('\n');
-  return tip ? <Tooltip content={tip}>{badge}</Tooltip> : badge;
-}
-
-function UptimeCell({ uptime }) {
-  const day = uptime?.['24h'];
-  if (!day || !day.totalChecks) return <span className="text-muted-foreground">-</span>;
-  const pct = day.uptimePercentage;
-  const tone = pct >= 95 ? 'text-emerald-700' : pct >= 80 ? 'text-amber-700' : 'text-red-700';
-  const tip = ['24h', '7d', '30d'].map(period => {
-    const item = uptime?.[period];
-    return item && item.totalChecks ? `${period} 在线率：${item.uptimePercentage}% (${item.onlineChecks}/${item.totalChecks})` : null;
-  }).filter(Boolean).join('\n');
-  return <Tooltip content={tip}><span className={`font-mono text-xs tabular-nums ${tone}`}>{pct}%</span></Tooltip>;
-}
-
-function DelayCell({ status, oneRtt }) {
-  const useRtt = oneRtt && status.rtt;
-  const other = useRtt ? status.responseTime : status.rtt;
-  const tip = useRtt ? '1-RTT 延迟 / HTTP 延迟（含建连）' : 'HTTP 延迟（含建连）/ 1-RTT 延迟';
-  return <Tooltip content={tip}><span>{mainDelay(status, oneRtt)} ms{other ? <span className="ml-1 text-muted-foreground">/ {other}</span> : null}</span></Tooltip>;
-}
-
-function NodeTable({ nodes, columns, selected, onSelect, onSelectAll, onDelete, oneRtt }) {
-  const multiProbe = nodes.some(item => item.probes?.length > 1);
-  const allSelected = nodes.length > 0 && nodes.every(item => selected.has(item.node.id));
-  const someSelected = !allSelected && nodes.some(item => selected.has(item.node.id));
-  return <div className="overflow-x-auto rounded-lg border bg-card shadow-sm">
-    <table className="w-full min-w-[1200px] border-collapse text-sm">
-      <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground">
-        <tr>
-          <th className="w-10 px-3 py-2.5">
-            {nodes.length > 0 && <input
-              type="checkbox"
-              className="size-4 accent-zinc-900"
-              checked={allSelected}
-              ref={el => { if (el) el.indeterminate = someSelected; }}
-              onChange={() => onSelectAll(nodes.map(item => item.node.id), !allSelected)}
-              aria-label="全选当前筛选节点"
-            />}
-          </th>
-          <th className="min-w-56 px-3 py-2.5 font-medium">节点</th>
-          <th className="w-24 px-3 py-2.5 font-medium">状态</th>
-          <th className="w-24 px-3 py-2.5 font-medium">延迟</th>
-          <th className="w-20 px-3 py-2.5 font-medium">在线率</th>
-          <th className="w-40 px-3 py-2.5 font-medium">来源</th>
-          <th className="w-24 px-3 py-2.5 font-medium">协议</th>
-          <th className="w-28 px-3 py-2.5 font-medium">地区</th>
-          {multiProbe && <th className="w-28 px-3 py-2.5 font-medium"><Tooltip content={`圆点依次为：${(nodes.find(item => item.probes?.length)?.probes || []).map(probe => probe.name).join('、')}`}><span className="cursor-help underline decoration-dotted underline-offset-4">各探针</span></Tooltip></th>}
-          {columns.map(column => <th key={column.id} className="w-28 px-3 py-2.5 text-center font-medium">{column.label}</th>)}
-          <th className="min-w-48 px-3 py-2.5 font-medium">区域服务</th>
-          <th className="w-16 px-3 py-2.5"></th>
-        </tr>
-      </thead>
-      <tbody>
-        {nodes.length === 0 && <EmptyRow columns={columns.length + (multiProbe ? 11 : 10)}>没有符合条件的节点</EmptyRow>}
-        {nodes.map(status => <tr key={status.node.id} className={`border-t hover:bg-muted/35 ${status.node.retired ? 'text-muted-foreground' : ''}`}>
-          <td className="px-3 py-2.5"><input type="checkbox" className="size-4 accent-zinc-900" checked={selected.has(status.node.id)} onChange={() => onSelect(status.node.id)} aria-label={`选择 ${status.node.name}`} /></td>
-          <td className="max-w-72 px-3 py-2.5">
-            <div className="truncate font-medium" title={status.node.name}>{status.node.name}</div>
-            <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{status.node.server}:{status.node.port}</div>
-          </td>
-          <td className="whitespace-nowrap px-3 py-2.5">{status.node.retired ? <Tooltip content="订阅更新后已不包含这个节点，不再检测；显示的是最后一次结果。可在设置中开启自动删除。"><span><Badge variant="outline">已不在订阅中</Badge></span></Tooltip> : <NodeState status={status} />}</td>
-          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs tabular-nums">{status.online ? <DelayCell status={status} oneRtt={oneRtt} /> : '-'}</td>
-          <td className="whitespace-nowrap px-3 py-2.5"><UptimeCell uptime={status.uptime} /></td>
-          <td className="max-w-40 truncate px-3 py-2.5 text-muted-foreground" title={status.node.subscription}>{status.node.subscription}</td>
-          <td className="px-3 py-2.5"><Badge variant="outline">{String(status.node.protocol).toUpperCase()}</Badge></td>
-          <td className="px-3 py-2.5"><RegionCell node={status.node} media={status.media} /></td>
-          {multiProbe && <td className="px-3 py-2.5"><ProbeDots probes={status.probes} oneRtt={oneRtt} /></td>}
-          {columns.map(column => <td key={column.id} className="px-3 py-2.5 text-center"><ServiceState value={status.media?.services?.[column.id]} /></td>)}
-          <td className="px-3 py-2.5"><RegionalServices services={status.media?.services} /></td>
-          <td className="px-3 py-2.5 text-right"><Tooltip content="从列表中移除，之后不再检测（订阅里重新出现也不会加回；可在已排除列表中恢复）"><Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onDelete(status.node)}>排除</Button></Tooltip></td>
-        </tr>)}
-      </tbody>
-    </table>
   </div>;
 }
 
@@ -1069,11 +710,6 @@ function App() {
   const [monitoring, setMonitoring] = useState(null);
   const [notifications, setNotifications] = useState(null);
   const [selected, setSelected] = useState(new Set());
-  const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [regionFilter, setRegionFilter] = useState('all');
-  const [sortBy, setSortBy] = useState(() => readStored('nw-sort', 'default'));
   const [excludedOpen, setExcludedOpen] = useState(false);
   const [deepUseSelected, setDeepUseSelected] = useState(false);
   const [busy, setBusy] = useState('');
@@ -1091,7 +727,6 @@ function App() {
     notifyTimer.current = setTimeout(() => setMessage(null), 3500);
   };
   const chooseProbe = id => { setProbeId(id); writeStored('nw-probe', id); };
-  const chooseSort = value => { setSortBy(value); writeStored('nw-sort', value); };
   const chooseView = id => { setView(id); writeStored('nw-view', id); window.scrollTo(0, 0); };
   const load = async (probe = probeId) => {
     const nodeRequest = api(`/api/nodes/public${probe ? `?probe=${encodeURIComponent(probe)}` : ''}`).catch(error => {
@@ -1133,60 +768,9 @@ function App() {
   }, [auth.authenticated, jobRunning, probeId]);
 
   const oneRtt = monitoring?.unifiedDelay !== false;
-  const sources = useMemo(() => Array.from(new Set(nodes.map(item => item.node.subscription))).sort(), [nodes]);
-  const regions = useMemo(() => Array.from(new Set(nodes.map(item => item.node.region || item.media?.exit?.region).filter(Boolean))).sort(), [nodes]);
-  const mismatchCount = useMemo(() => nodes.filter(item => item.node.region && item.media?.exit?.region && item.node.region !== item.media.exit.region).length, [nodes]);
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const list = nodes.filter(item => {
-      const shownRegion = item.node.region || item.media?.exit?.region || '';
-      const isMismatch = Boolean(item.node.region && item.media?.exit?.region && item.node.region !== item.media.exit.region);
-      return (!query || `${item.node.name} ${item.node.server} ${item.node.protocol} ${shownRegion}`.toLowerCase().includes(query))
-        && (sourceFilter === 'all' || item.node.subscription === sourceFilter)
-        && (regionFilter === 'all'
-          || (regionFilter === 'mismatch' && isMismatch)
-          || shownRegion === regionFilter
-          || item.media?.exit?.region === regionFilter)
-        && (statusFilter === 'all'
-          || (statusFilter === 'retired' && item.node.retired)
-          || (statusFilter === 'lost' && Object.values(item.media?.services || {}).some(value => value?.lostSince))
-          || (!item.node.retired && ((statusFilter === 'online' && item.online === true)
-            || (statusFilter === 'offline' && item.online === false)
-            || (statusFilter === 'pending' && item.online == null))));
-    });
-    if (sortBy === 'default') return list;
-    return [...list].sort((a, b) => {
-      if (sortBy === 'latency-asc') {
-        const da = a.online ? (mainDelay(a, oneRtt) ?? 999999) : 999999;
-        const db = b.online ? (mainDelay(b, oneRtt) ?? 999999) : 999999;
-        return da - db;
-      }
-      if (sortBy === 'uptime-desc') {
-        const ua = a.uptime?.['24h']?.totalChecks ? a.uptime['24h'].uptimePercentage : -1;
-        const ub = b.uptime?.['24h']?.totalChecks ? b.uptime['24h'].uptimePercentage : -1;
-        return ub - ua;
-      }
-      if (sortBy === 'uptime-asc') {
-        const ua = a.uptime?.['24h']?.totalChecks ? a.uptime['24h'].uptimePercentage : 101;
-        const ub = b.uptime?.['24h']?.totalChecks ? b.uptime['24h'].uptimePercentage : 101;
-        return ua - ub;
-      }
-      if (sortBy === 'name') {
-        return String(a.node.name || '').localeCompare(String(b.node.name || ''), 'zh-CN');
-      }
-      if (sortBy === 'region') {
-        const ra = a.node.region || a.media?.exit?.region || 'ZZ';
-        const rb = b.node.region || b.media?.exit?.region || 'ZZ';
-        return ra.localeCompare(rb) || String(a.node.name || '').localeCompare(String(b.node.name || ''), 'zh-CN');
-      }
-      return 0;
-    });
-  }, [nodes, search, sourceFilter, regionFilter, statusFilter, sortBy, oneRtt]);
   const mediaJob = system.jobs?.media;
   const healthJob = system.jobs?.health;
   const lastCheck = nodes.map(item => item.lastCheck).filter(Boolean).sort().at(-1);
-  const lostCount = nodes.filter(item => Object.values(item.media?.services || {}).some(value => value?.lostSince)).length;
-  const avgLatency = nodes.filter(item => item.online && mainDelay(item, oneRtt)).reduce((sum, item, _, all) => sum + mainDelay(item, oneRtt) / all.length, 0);
 
   const healthCheck = async () => {
     setBusy('health');
@@ -1201,7 +785,7 @@ function App() {
       setBusy('');
     }
   };
-  const mediaCheck = async () => { setBusy('media'); try { await api('/api/nodes/media-check', { method: 'POST', body: JSON.stringify({ nodeIds: [...selected], probeId: activeProbe?.id || null }) }); await load(); notify(selected.size ? `已提交 ${selected.size} 个节点` : '已提交全部节点'); } catch (error) { notify(error.message, true); } finally { setBusy(''); } };
+  const mediaCheck = async () => { setBusy('media'); try { await api('/api/nodes/media-check', { method: 'POST', body: JSON.stringify({ nodeIds: [], probeId: activeProbe?.id || null }) }); await load(); notify('已开始检测全部节点的解锁情况'); } catch (error) { notify(error.message, true); } finally { setBusy(''); } };
   const exclude = async node => {
     if (!confirm(`排除节点“${node.name}”？（可在已排除列表中随时恢复）`)) return;
     try {
@@ -1223,12 +807,6 @@ function App() {
     } catch (error) { notify(error.message, true); }
     finally { setBusy(''); }
   };
-  const select = id => setSelected(current => { const next = new Set(current); next.has(id) ? next.delete(id) : next.add(id); return next; });
-  const selectAll = (ids, check) => setSelected(current => {
-    const next = new Set(current);
-    for (const id of ids) { if (check) next.add(id); else next.delete(id); }
-    return next;
-  });
   const logout = async () => {
     try { await api('/api/auth/logout', { method: 'POST', body: '{}' }); } catch {}
     setAuth(current => ({ ...current, authenticated: false, username: null }));
@@ -1244,53 +822,24 @@ function App() {
   const healthRunning = healthJob?.status === 'running';
   const pages = {
     nodes: <>
-      <PageHeader title="节点" description={`${summary.total} 个节点${summary.retired ? `，另有 ${summary.retired} 个已不在订阅中` : ''} · 最近检测 ${formatTime(lastCheck)}`} actions={<>
-        {selected.size > 0 && <Button variant="outline" className="text-red-700 hover:text-red-800" onClick={batchExclude} disabled={Boolean(busy)}><EyeOff />排除选中（{selected.size}）</Button>}
-        {selected.size > 0 && <Button variant="outline" onClick={() => { setDeepUseSelected(true); chooseView('deep'); }}><Zap />深度测试选中（{selected.size}）</Button>}
-        <Button variant="outline" onClick={healthCheck} disabled={Boolean(busy) || healthRunning}>{busy === 'health' || healthRunning ? <LoaderCircle className="animate-spin" /> : <Gauge />}{selected.size > 0 ? `检测选中的 ${selected.size} 个延迟` : '检测延迟'}</Button>
-        <Button onClick={mediaCheck} disabled={Boolean(busy) || mediaRunning}>{mediaRunning ? <LoaderCircle className="animate-spin" /> : <Play />}{selected.size > 0 ? `检测选中的 ${selected.size} 个节点解锁` : '检测全部节点解锁'}</Button>
-      </>} />
-      <section className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Metric label="全部节点" value={summary.total} detail={`${sources.length} 个来源`} />
-        <Metric label="在线" value={summary.online} detail={summary.total ? `${Math.round(summary.online / summary.total * 100)}% 可用` : '-'} tone="text-emerald-700" />
-        <Metric label="离线" value={summary.offline} detail={summary.pending ? `${summary.pending} 个待检测` : '最近一轮检测'} tone={summary.offline ? 'text-red-700' : ''} />
-        <Metric label="平均延迟" value={avgLatency ? `${Math.round(avgLatency)} ms` : '-'} detail={oneRtt ? '1-RTT 延迟' : 'HTTP 延迟（含建连）'} />
-      </section>
-      {healthRunning && <div className="mb-5 rounded-lg border bg-card p-4 shadow-sm"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">正在检测节点延迟与连通性</span></span><span className="ml-4 shrink-0 font-mono text-xs">{healthJob.completed}/{healthJob.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${healthJob.total ? healthJob.completed / healthJob.total * 100 : 0}%` }} /></div></div>}
-      {mediaRunning && <div className="mb-5 rounded-lg border bg-card p-4 shadow-sm"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">{probes.length > 1 && mediaJob.probeId ? `${probes.find(item => item.id === mediaJob.probeId)?.name || mediaJob.probeId} · ` : ''}正在检测解锁：{mediaJob.currentNode || '节点'}</span></span><span className="ml-4 shrink-0 font-mono text-xs">{mediaJob.completed}/{mediaJob.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${mediaJob.total ? mediaJob.completed / mediaJob.total * 100 : 0}%` }} /></div></div>}
-      {lostCount > 0 && statusFilter !== 'lost' && <button type="button" onClick={() => setStatusFilter('lost')} className="mb-4 flex w-full items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-left text-sm text-red-800 hover:bg-red-100/70"><span className="size-2 rounded-full bg-red-500" />{lostCount} 个节点有服务解锁失效（红点标记），点击只看这些节点</button>}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        {probes.length > 1 && <Select aria-label="探针" className="min-w-36" value={activeProbe?.id || ''} onChange={value => { chooseProbe(value); setSelected(new Set()); }}>{probes.filter(item => item.enabled).map(item => <option key={item.id} value={item.id}>{item.name}{!item.online ? '（离线）' : ''}</option>)}</Select>}
-        <div className="relative min-w-56 flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索节点、地址、地区或协议" /></div>
-        <Select className="min-w-32" value={sourceFilter} onChange={setSourceFilter}><option value="all">全部来源</option>{sources.map(source => <option key={source}>{source}</option>)}</Select>
-        <Select className="min-w-28" value={regionFilter} onChange={setRegionFilter}>
-          <option value="all">全部地区</option>
-          {mismatchCount > 0 && <option value="mismatch">地区不符 ({mismatchCount})</option>}
-          {regions.map(code => <option key={code} value={code}>{regionFlag(code)} {code}</option>)}
-        </Select>
-        <Select className="min-w-28" value={statusFilter} onChange={setStatusFilter}><option value="all">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="pending">待检测</option><option value="lost">解锁失效</option><option value="retired">已不在订阅中</option></Select>
-        <Select className="min-w-32" value={sortBy} onChange={chooseSort} aria-label="排序方式">
-          <option value="default">默认排序</option>
-          <option value="latency-asc">按延迟（低→高）</option>
-          <option value="uptime-desc">按在线率（高→低）</option>
-          <option value="uptime-asc">按在线率（低→高）</option>
-          <option value="region">按地区</option>
-          <option value="name">按名称</option>
-        </Select>
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-          {selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>取消选择（{selected.size}）</Button>}
-          {system.excludedCount > 0 && <Button size="sm" variant="outline" onClick={() => setExcludedOpen(true)}><EyeOff />已排除 {system.excludedCount}</Button>}
-          <span>显示 {filtered.length} / {nodes.length}</span>
-        </div>
-      </div>
-      <NodeTable nodes={filtered} columns={system.unlock?.columns || []} selected={selected} onSelect={select} onSelectAll={selectAll} onDelete={exclude} oneRtt={oneRtt} />
+      <LatencyPage nodes={nodes} summary={summary} probes={probes} activeProbe={activeProbe} onProbeChange={chooseProbe} oneRtt={oneRtt}
+        interval={monitoring?.checkIntervalMinutes ?? 5} selected={selected} setSelected={setSelected} busy={busy} healthJob={healthJob}
+        onHealthCheck={healthCheck} onExclude={exclude} onBatchExclude={batchExclude} onDeepTest={() => { setDeepUseSelected(true); chooseView('deep'); }}
+        excludedCount={system.excludedCount} onShowExcluded={() => setExcludedOpen(true)} lastCheck={lastCheck} notify={notify} />
       <ExcludedNodesDialog open={excludedOpen} onClose={() => setExcludedOpen(false)} onRestored={load} notify={notify} />
     </>,
     sources: <SourcesView subscriptions={subscriptions} imports={imports} sourceStatus={(system.sourceStatus || []).filter(Boolean)} globalRefresh={monitoring?.subscriptionRefreshMinutes ?? 30} reload={load} notify={notify} />,
-    deep: <><PageHeader title="深度测试" description="在指定 miaospeed 后端上跑延迟、测速、拓扑或解锁测试，生成 PNG 报告。" /><DeepTestView subscriptions={subscriptions} imports={imports} nodes={nodes} selectedIds={selected} defaultUseSelected={deepUseSelected} onConsumedSelected={() => setDeepUseSelected(false)} notify={notify} /></>,
+    deep: <><PageHeader title="深度测试" description="在 miaospeed 后端上跑延迟、测速、拓扑或解锁测试，生成可分享的 PNG 报告。" /><DeepTestView subscriptions={subscriptions} imports={imports} nodes={nodes} selectedIds={selected} defaultUseSelected={deepUseSelected} onConsumedSelected={() => setDeepUseSelected(false)} oneRtt={oneRtt} onOpenSettings={() => chooseView('settings')} notify={notify} /></>,
     report: <>
-      <PageHeader title="检测报告" description={`当前节点矩阵${activeProbe && probes.length > 1 ? ` · ${activeProbe.name}` : ''}`} actions={<><Button variant="outline" onClick={() => setReportKey(Date.now())}><RefreshCw />重新生成</Button><Button asChild><a href={`/api/reports/latest.png${activeProbe ? `?probe=${encodeURIComponent(activeProbe.id)}` : ''}`} download><Download />下载 PNG</a></Button></>} />
-      <div className="overflow-auto rounded-lg border bg-card p-3 shadow-sm"><img key={`${reportKey}-${activeProbe?.id || ''}`} src={`/api/reports/latest.png?t=${reportKey}${activeProbe ? `&probe=${encodeURIComponent(activeProbe.id)}` : ''}`} alt="节点检测报告" className="min-w-[900px] max-w-none" /></div>
+      <PageHeader title="检测报告" description={`全部节点的延迟与解锁矩阵，用于出图分享${activeProbe && probes.length > 1 ? ` · ${activeProbe.name}` : ''}`} actions={<>
+        {probes.filter(item => item.enabled).length > 1 && <Select aria-label="探针" className="min-w-36" value={activeProbe?.id || ''} onChange={chooseProbe}>{probes.filter(item => item.enabled).map(item => <option key={item.id} value={item.id}>{item.name}{!item.online ? '（离线）' : ''}</option>)}</Select>}
+        <Button onClick={mediaCheck} disabled={Boolean(busy) || mediaRunning}>{busy === 'media' || mediaRunning ? <LoaderCircle className="animate-spin" /> : <Play />}检测解锁</Button>
+      </>} />
+      {mediaRunning && <div className="mb-5 rounded-lg border bg-card p-4 shadow-sm"><div className="flex items-center justify-between text-sm"><span className="flex min-w-0 items-center gap-2"><LoaderCircle className="size-4 shrink-0 animate-spin" /><span className="truncate">正在检测解锁：{mediaJob.currentNode || '节点'}（完成后报告自动更新）</span></span><span className="ml-4 shrink-0 font-mono text-xs">{mediaJob.completed}/{mediaJob.total}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full bg-zinc-800 transition-all" style={{ width: `${mediaJob.total ? mediaJob.completed / mediaJob.total * 100 : 0}%` }} /></div></div>}
+      <ReportViewer src={`/api/reports/latest.png?t=${reportKey}-${mediaJob?.finishedAt || ''}${activeProbe ? `&probe=${encodeURIComponent(activeProbe.id)}` : ''}`}
+        downloadHref={`/api/reports/latest.png?download=1${activeProbe ? `&probe=${encodeURIComponent(activeProbe.id)}` : ''}`}
+        alt="节点检测报告" onReload={() => setReportKey(Date.now())}
+        toolbar={<div className="min-w-0 text-xs text-muted-foreground">{nodes.filter(item => !item.node.retired).length} 个节点 · 解锁项目在「设置 → 解锁检测」中选择{system.unlock?.scheduleHours ? `，每 ${system.unlock.scheduleHours} 小时自动检测` : ''}</div>} />
     </>,
     logs: <LogsView notify={notify} />,
     settings: <><PageHeader title="设置" description="检测周期、miaospeed 后端、解锁检测与告警通知。" /><SettingsView config={monitoring} notifications={notifications} onSaved={load} notify={notify} /></>
@@ -1317,10 +866,10 @@ function App() {
 }
 
 const VIEWS = [
-  { id: 'nodes', label: '节点', icon: Server },
+  { id: 'nodes', label: '延迟监控', icon: Activity },
   { id: 'sources', label: '来源', icon: Globe2 },
   { id: 'deep', label: '深度测试', icon: Zap },
-  { id: 'report', label: '报告', icon: FileImage },
+  { id: 'report', label: '检测报告', icon: FileImage },
   { id: 'logs', label: '日志', icon: ScrollText },
   { id: 'settings', label: '设置', icon: Settings2 }
 ];
@@ -1353,11 +902,5 @@ function ProbeList({ probes }) {
   </div>;
 }
 
-function PageHeader({ title, description, actions }) {
-  return <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-    <div className="min-w-0"><h1 className="text-xl font-semibold">{title}</h1>{description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}</div>
-    {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
-  </div>;
-}
 
 createRoot(document.getElementById('root')).render(<React.StrictMode><App /></React.StrictMode>);

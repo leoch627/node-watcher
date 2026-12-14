@@ -297,9 +297,9 @@ class SchedulerService {
     const monitoring = config.getConfig().monitoring || {};
     const retries = clamp(monitoring.retryAttempts, 0, 3, 0);
     const timeout = Math.min(MAX_TASK_TIMEOUT_MS, Math.max(1000, Number(monitoring.timeoutSeconds || 10) * 1000));
-    const { failureThreshold, recoveryThreshold, flap } = this.alertSettings();
+    const { failureThreshold, recoveryThreshold, flap, oneRtt } = this.alertSettings();
     return {
-      options: { retries, failureThreshold, recoveryThreshold, flap },
+      options: { retries, failureThreshold, recoveryThreshold, flap, oneRtt },
       // HTTP delay (connection + request through the proxy) decides online/offline; RTT is extra.
       configs: {
         pingAddress: monitoring.customHealthCheckUrl || undefined,

@@ -70,6 +70,60 @@ router.get('/public', (req, res) => {
   }
 });
 
+const latencyHours = req => Math.max(1, Math.min(168, Number(req.query.hours) || 168));
+
+// Latency chart of every node on one probe: summary plus per-bucket average and loss (%), compact.
+router.get('/latency', (req, res) => {
+  try {
+    const probe = probeFrom(req);
+    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    const hours = latencyHours(req);
+    const now = Date.now();
+    const nodes = {};
+    let frame = null;
+    for (const status of probe.monitor.getAllStatus()) {
+      const { start, step, count, series, summary } = probe.monitor.latencySeries(status.node.id, hours, now);
+      frame = { start, step, count };
+      nodes[status.node.id] = {
+        summary,
+        avg: series.map(item => (item?.avg == null ? null : Math.round(item.avg))),
+        loss: series.map(item => (item ? Math.round(((item.total - item.ok) / item.total) * 100) : null))
+      };
+    }
+    if (!frame) {
+      const { start, step, count } = probe.monitor.latencySeries('', hours, now);
+      frame = { start, step, count };
+    }
+    res.json({
+      success: true,
+      probe: { id: probe.id, name: probe.name },
+      oneRtt: config.getConfig().monitoring?.unifiedDelay !== false,
+      ...frame,
+      nodes
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Full latency series of one node (min / max / standard deviation per bucket) for the detail chart.
+router.get('/:id/latency', (req, res) => {
+  try {
+    const probe = probeFrom(req);
+    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    const status = probe.monitor.getNodeStatus(req.params.id);
+    if (!status) return res.status(404).json({ success: false, error: 'Node not found' });
+    res.json({
+      success: true,
+      probe: { id: probe.id, name: probe.name },
+      oneRtt: config.getConfig().monitoring?.unifiedDelay !== false,
+      ...probe.monitor.latencySeries(req.params.id, latencyHours(req))
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Trigger manual health check
 router.post('/check', async (req, res) => {
   try {

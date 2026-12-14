@@ -6,13 +6,20 @@ const { writeFileAtomic } = require('../utils/atomicWrite');
 const HOUR = 3600000;
 const RETENTION_MS = 31 * 24 * HOUR;
 const SAVE_DEBOUNCE_MS = 2000;
+// Latency history: 30-minute buckets kept for a little over 7 days (the dashboard's chart window).
+const LATENCY_STEP_MS = 30 * 60000;
+const LATENCY_RETENTION_MS = 7 * 24 * HOUR + 2 * LATENCY_STEP_MS;
+// Bucket layout: [onlineChecks, totalChecks, sum, sumOfSquares, min, max] of the main delay (ms).
+const [L_OK, L_TOTAL, L_SUM, L_SQ, L_MIN, L_MAX] = [0, 1, 2, 3, 4, 5];
+const round1 = value => Math.round(value * 10) / 10;
 
 class MonitorService {
   constructor(options = {}) {
     this.nodeStatus = new Map();
     // Ids of the current node list (set by syncNodes); null until the first sync.
     this.trackedIds = null;
-    // nodeId -> { firstCheck, buckets: { "<hour start ms>": [onlineChecks, totalChecks] } }
+    // nodeId -> { firstCheck, buckets: { "<hour start ms>": [onlineChecks, totalChecks] },
+    //            latency: { "<30-min start ms>": [ok, total, sum, sumSq, min, max] } }
     this.nodeHistory = new Map();
     this.historyPath = options.historyPath || process.env.HISTORY_FILE || path.join(process.cwd(), 'data', 'history.json');
     this.saveTimer = null;
@@ -32,7 +39,7 @@ class MonitorService {
       const loaded = new Map();
       for (const [id, entry] of Object.entries(source || {})) {
         const history = entry && entry.buckets
-          ? { firstCheck: entry.firstCheck || null, buckets: { ...entry.buckets } }
+          ? { firstCheck: entry.firstCheck || null, buckets: { ...entry.buckets }, latency: { ...(entry.latency || {}) } }
           : this.migrateLegacyEntry(entry);
         if (history) loaded.set(id, history);
       }
@@ -62,14 +69,18 @@ class MonitorService {
       if (check.online) bucket[0] += 1;
       bucket[1] += 1;
     }
-    return { firstCheck: entry.firstCheck || null, buckets };
+    return { firstCheck: entry.firstCheck || null, buckets, latency: {} };
   }
 
   pruneHistory(now = Date.now()) {
     const cutoff = Math.floor((now - RETENTION_MS) / HOUR) * HOUR;
+    const latencyCutoff = Math.floor((now - LATENCY_RETENTION_MS) / LATENCY_STEP_MS) * LATENCY_STEP_MS;
     for (const [id, history] of this.nodeHistory) {
       for (const key of Object.keys(history.buckets)) {
         if (Number(key) < cutoff) delete history.buckets[key];
+      }
+      for (const key of Object.keys(history.latency || {})) {
+        if (Number(key) < latencyCutoff) delete history.latency[key];
       }
       // Entries that no longer receive checks (renamed or removed nodes) disappear once they age out.
       if (Object.keys(history.buckets).length === 0) this.nodeHistory.delete(id);
@@ -100,14 +111,67 @@ class MonitorService {
     if (this.saveTimer) this.saveNow();
   }
 
-  recordHistory(node, online, now = Date.now()) {
-    const history = this.nodeHistory.get(node.id) || { firstCheck: new Date(now).toISOString(), buckets: {} };
+  // delay: the main delay of an online check (ms), recorded for the latency chart.
+  recordHistory(node, online, now = Date.now(), delay = null) {
+    const history = this.nodeHistory.get(node.id) || { firstCheck: new Date(now).toISOString(), buckets: {}, latency: {} };
     const key = String(Math.floor(now / HOUR) * HOUR);
     const bucket = history.buckets[key] || (history.buckets[key] = [0, 0]);
     if (online) bucket[0] += 1;
     bucket[1] += 1;
+    const latency = history.latency || (history.latency = {});
+    const latencyKey = String(Math.floor(now / LATENCY_STEP_MS) * LATENCY_STEP_MS);
+    const slot = latency[latencyKey] || (latency[latencyKey] = [0, 0, 0, 0, null, null]);
+    slot[L_TOTAL] += 1;
+    const value = Number(delay);
+    if (online && Number.isFinite(value) && value > 0) {
+      slot[L_OK] += 1;
+      slot[L_SUM] += value;
+      slot[L_SQ] += value * value;
+      slot[L_MIN] = slot[L_MIN] == null ? value : Math.min(slot[L_MIN], value);
+      slot[L_MAX] = slot[L_MAX] == null ? value : Math.max(slot[L_MAX], value);
+    }
     this.nodeHistory.set(node.id, history);
     this.scheduleSave();
+  }
+
+  // Latency of one node over the last `hours`, oldest bucket first. Every bucket is null (no checks)
+  // or { ok, total, avg, min, max, sd }; checks without a delay count as lost.
+  latencySeries(nodeId, hours = 168, now = Date.now()) {
+    const count = Math.max(1, Math.round((hours * HOUR) / LATENCY_STEP_MS));
+    const end = Math.floor(now / LATENCY_STEP_MS) * LATENCY_STEP_MS;
+    const start = end - (count - 1) * LATENCY_STEP_MS;
+    const source = this.nodeHistory.get(nodeId)?.latency || {};
+    const series = [];
+    const total = { ok: 0, total: 0, sum: 0, sq: 0, min: null, max: null };
+    for (let index = 0; index < count; index += 1) {
+      const slot = source[String(start + index * LATENCY_STEP_MS)];
+      if (!slot || !slot[L_TOTAL]) { series.push(null); continue; }
+      const ok = slot[L_OK];
+      const avg = ok ? slot[L_SUM] / ok : null;
+      series.push({
+        ok, total: slot[L_TOTAL], avg: avg == null ? null : round1(avg), min: slot[L_MIN], max: slot[L_MAX],
+        sd: ok ? round1(Math.sqrt(Math.max(0, slot[L_SQ] / ok - avg * avg))) : null
+      });
+      total.ok += ok;
+      total.total += slot[L_TOTAL];
+      total.sum += slot[L_SUM];
+      total.sq += slot[L_SQ];
+      if (slot[L_MIN] != null) total.min = total.min == null ? slot[L_MIN] : Math.min(total.min, slot[L_MIN]);
+      if (slot[L_MAX] != null) total.max = total.max == null ? slot[L_MAX] : Math.max(total.max, slot[L_MAX]);
+    }
+    const avg = total.ok ? total.sum / total.ok : null;
+    return {
+      start, step: LATENCY_STEP_MS, count, series,
+      summary: {
+        sent: total.total,
+        lost: total.total - total.ok,
+        loss: total.total ? round1(((total.total - total.ok) / total.total) * 100) : null,
+        avg: avg == null ? null : round1(avg),
+        best: total.min,
+        worst: total.max,
+        sd: total.ok ? round1(Math.sqrt(Math.max(0, total.sq / total.ok - avg * avg))) : null
+      }
+    };
   }
 
   calculateUptime(nodeId, hours, now = Date.now()) {
@@ -155,7 +219,9 @@ class MonitorService {
       checkMethod: options.checkMethod || 'miaospeed'
     };
     const updated = this.updateNodeStatus(node, status, options);
-    this.recordHistory(node, result.online);
+    // The chart follows the dashboard's delay setting: 1-RTT when measured, else the HTTP delay.
+    const delay = options.oneRtt !== false && status.rtt ? status.rtt : status.responseTime;
+    this.recordHistory(node, result.online, Date.now(), delay);
     return updated;
   }
 
@@ -347,3 +413,4 @@ class MonitorService {
 
 module.exports = new MonitorService();
 module.exports.MonitorService = MonitorService;
+module.exports.LATENCY_STEP_MS = LATENCY_STEP_MS;

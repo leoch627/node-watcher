@@ -15,10 +15,12 @@ router.get('/latest.png', async (req, res, next) => {
     const png = await reportService.render(monitor.getPublicStats().filter(item => !item.node.retired), {
       probeName, columns: schedulerService.unlockSettings().scripts, appVersion: version
     });
+    const name = `node-watcher-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.png`;
     res.set({
       'Content-Type': 'image/png',
-      'Content-Disposition': 'inline; filename="node-watcher-report.png"',
-      'Cache-Control': 'no-store'
+      'Content-Disposition': `${req.query.download ? 'attachment' : 'inline'}; filename="${name}"`,
+      'Cache-Control': 'no-store',
+      'X-Image-Scale': String(png.scale || 2)
     });
     res.send(png);
   } catch (error) {

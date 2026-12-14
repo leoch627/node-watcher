@@ -55,7 +55,8 @@ router.get('/:id/report.png', async (req, res, next) => {
     res.set({
       'Content-Type': 'image/png',
       'Content-Disposition': `${req.query.download ? 'attachment' : 'inline'}; filename="${name}"`,
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'X-Image-Scale': String(png.scale || 2)
     });
     res.send(png);
   } catch (error) {
