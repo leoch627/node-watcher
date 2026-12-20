@@ -251,7 +251,7 @@ function decodeSlot(slot) {
 }
 
 module.exports = {
-  PUBLIC_BUILD_TOKEN, API_VERSION, REVERSE_PROTOCOL, MATRIX, DEFAULT_CONFIGS,
-  goJSON, hashMiaoSpeed, normalizeConfigs, buildRequest, signRequest, encodeRequest,
+  MATRIX, DEFAULT_CONFIGS,
+  goJSON, hashMiaoSpeed, buildRequest, signRequest, encodeRequest,
   reverseHelloSign, checkReverseHello, buildReverseAck, buildReverseError, decodeSlot
 };
