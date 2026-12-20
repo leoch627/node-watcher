@@ -353,7 +353,6 @@ module.exports.DeepTestService = DeepTestService;
 module.exports.PRESETS = PRESETS;
 module.exports.DOWNLOAD_URLS = DOWNLOAD_URLS;
 module.exports.UPLOAD_URLS = UPLOAD_URLS;
-module.exports.SPEED_MODES = SPEED_MODES;
 module.exports.speedPasses = speedPasses;
 module.exports.passResult = passResult;
 module.exports.selectNodes = selectNodes;
