@@ -26,33 +26,67 @@ function createService() {
   return { service, calls };
 }
 
-test('sends offline and recovery alerts to every enabled channel', async () => {
-  const { service, calls } = createService();
-  const node = { name: 'HK <Primary>', protocol: 'vless', server: 'hk.example.com', port: 443 };
-
-  const offline = await service.sendNotification(node, {
-    online: false, statusChanged: true, lastCheck: '2026-09-01T08:00:00.000Z', error: 'timeout <10s>'
-  });
-  assert.equal(offline.length, 3);
-  assert.equal(calls.get.length, 1);
-  assert.match(decodeURIComponent(calls.get[0][0]), /hk\.example\.com:443/);
-  assert.match(calls.mail[0].subject, /节点离线告警/);
-  assert.match(calls.post[0][1].text, /HK &lt;Primary&gt;/);
-  assert.equal(calls.post[0][1].parse_mode, 'HTML');
-
-  await service.sendNotification(node, {
-    online: true, statusChanged: true, lastCheck: '2026-09-01T08:05:00.000Z'
-  });
-  assert.equal(calls.get.length, 2);
-  assert.match(calls.mail[1].subject, /节点恢复通知/);
-  assert.match(calls.post[1][1].text, /已恢复/);
+const NOW = Date.parse('2026-09-01T08:10:00.000Z');
+const offlineItem = (overrides = {}) => ({
+  kind: 'offline',
+  node: { id: 'hk', name: 'HK <Primary>', protocol: 'vless', server: 'hk.example.com', port: 443, source: { name: '机场' } },
+  status: {
+    online: false, downSince: '2026-09-01T08:00:00.000Z', outageStart: '2026-09-01T08:00:00.000Z',
+    consecutiveFailures: 3, lastResponseTime: 300, lastRtt: 70, lastCheck: '2026-09-01T08:10:00.000Z'
+  },
+  diagnosis: { kind: 'timeout', summary: '入口端口无响应（服务器宕机、IP 被封或防火墙拦截）', detail: '1.2.3.4:443 连接超时' },
+  uptime24h: 97.5,
+  others: [],
+  ...overrides
 });
 
-test('does not notify when node status has not changed', async () => {
+test('an offline alert says since when, why and how the node did before, on every channel', async () => {
   const { service, calls } = createService();
-  const results = await service.sendNotification({ name: 'Stable' }, { online: false, statusChanged: false });
-  assert.deepEqual(results, []);
-  assert.deepEqual(calls, { get: [], post: [], mail: [] });
+  const results = await service.sendAlertDigest([offlineItem()], { now: NOW });
+  assert.equal(results.length, 3);
+  assert.equal(calls.get.length, 1);
+  assert.match(decodeURIComponent(calls.get[0][0]), /hk\.example\.com:443/);
+  assert.match(calls.mail[0].subject, /节点离线：HK <Primary>/);
+  const text = calls.post[0][1].text;
+  assert.equal(calls.post[0][1].parse_mode, 'HTML');
+  assert.match(text, /HK &lt;Primary&gt;/);
+  assert.match(text, /16:00 起，已 10 分钟，连续 3 次检测失败/, 'times are in China time by default');
+  assert.match(text, /诊断：入口端口无响应/);
+  assert.match(text, /1\.2\.3\.4:443 连接超时/);
+  assert.match(text, /离线前延迟 70 ms · 24h 在线率 97.5%/, '1-RTT is the main delay by default');
+  assert.match(text, /来源：机场/);
+});
+
+test('a recovery alert says how long the node was down', async () => {
+  const { service, calls } = createService();
+  await service.sendAlertDigest([{
+    kind: 'recovered', node: { id: 'hk', name: 'HK', server: 'hk.example.com', port: 443 },
+    status: { online: true, outageStart: '2026-09-01T07:45:00.000Z', responseTime: 250, rtt: 60 }, others: []
+  }], { now: NOW });
+  assert.match(calls.mail[0].subject, /节点恢复：HK/);
+  assert.match(calls.post[0][1].text, /🟢/);
+  assert.match(calls.post[0][1].text, /离线 25 分钟（15:45 – 16:10）/);
+  assert.match(calls.post[0][1].text, /当前延迟：60 ms/);
+});
+
+test('a flapping notice explains that the node is muted until it settles', () => {
+  const { service } = createService();
+  const alert = service.getDigestAlert([{
+    kind: 'flapping', node: { id: 'f', name: 'Flaky', server: 'f.example.com', port: 443 },
+    status: { online: false, downEvents: [1, 2, 3] }, uptime24h: 80, others: []
+  }], { now: NOW, flapWindowMinutes: 60 });
+  assert.equal(alert.icon, '🟠');
+  assert.match(alert.title, /频繁掉线：Flaky/);
+  assert.match(alert.message, /60 分钟内掉线 3 次，当前离线/);
+  assert.match(alert.message, /暂停这个节点的掉线 \/ 恢复提醒/);
+});
+
+test('with several probes the alert shows what each probe sees', () => {
+  const { service } = createService();
+  const alert = service.getDigestAlert([offlineItem({ others: [
+    { name: '本机', online: false, delay: null }, { name: '上海联通', online: true, delay: '120 ms' }
+  ] })], { now: NOW });
+  assert.match(alert.message, /探针：本机 离线；上海联通 在线 120 ms/);
 });
 
 test('preserves stored secrets when omitted from notification updates', () => {
@@ -90,27 +124,40 @@ function recordingService() {
   return { service, calls };
 }
 
-test('several nodes are summarised in one message per channel and the list is capped', async () => {
+test('one round is one message: nodes behind the same entry are grouped and the list is capped', async () => {
   const { service, calls } = recordingService();
-  const entries = Array.from({ length: 20 }, (_, i) => ({
-    node: { name: `Node ${i}`, server: `n${i}.example.com`, port: 443 }, status: { online: false, error: 'timeout' }
+  const sharedDiagnosis = { kind: 'timeout', summary: '入口端口无响应（服务器宕机、IP 被封或防火墙拦截）', detail: '' };
+  const lb = Array.from({ length: 3 }, (_, i) => offlineItem({
+    node: { id: `lb${i}`, name: `LB ${i}`, server: 'lb.example.com', port: 40000 + i }, diagnosis: sharedDiagnosis
   }));
-  const results = await service.sendBatchNotification('offline', entries);
+  const many = Array.from({ length: 20 }, (_, i) => offlineItem({
+    node: { id: `n${i}`, name: `Node ${i}`, server: `n${i}.example.com`, port: 443 },
+    diagnosis: { kind: 'dns', summary: '入口域名解析失败（域名不存在）', detail: '' }
+  }));
+  const recovered = { kind: 'recovered', node: { id: 'r', name: 'Back', server: 'r.example.com', port: 443 },
+    status: { online: true, outageStart: '2026-09-01T08:00:00.000Z', rtt: 50 }, others: [] };
+  const results = await service.sendAlertDigest([...lb, ...many, recovered], { now: NOW });
   assert.equal(results.length, 3);
   assert.equal(calls.get.length, 1);
   assert.equal(calls.post.length, 1);
   assert.equal(calls.mail.length, 1);
-  assert.match(calls.mail[0].subject, /20 个节点/);
-  assert.match(calls.post[0][1].text, /另有 5 个节点/);
-  assert.match(calls.post[0][1].text, /Node 0/);
-  assert.doesNotMatch(calls.post[0][1].text, /Node 19/);
-  assert.deepEqual(await service.sendBatchNotification('offline', []), []);
+  const text = calls.post[0][1].text;
+  assert.match(calls.mail[0].subject, /23 个离线 · 1 个恢复/);
+  assert.match(text, /入口 lb\.example\.com — 3 个节点同时离线\n　诊断：入口端口无响应/);
+  assert.match(text, / · LB 0 — :40000 · 16:00 起 · 离线前 70 ms/);
+  assert.match(text, /Node 0 — n0\.example\.com:443/);
+  assert.match(text, /诊断：入口域名解析失败/);
+  assert.match(text, /另有 8 个节点/);
+  assert.doesNotMatch(text, /Node 19/);
+  assert.match(text, /🟢 恢复（1）\n · Back — 离线 10 分钟 · 当前 50 ms/);
+  assert.deepEqual(await service.sendAlertDigest([]), []);
 });
 
 test('the incident message explains that the monitor side is the likely cause', async () => {
   const { service, calls } = recordingService();
-  await service.sendIncidentNotification({ failing: 9, total: 10 }, false);
+  await service.sendIncidentNotification({ failing: 9, total: 10, since: new Date(Date.now() - 5 * 60000).toISOString() }, false);
   assert.match(calls.post[0][1].text, /9\/10/);
+  assert.match(calls.post[0][1].text, /连续两轮/);
   assert.match(calls.post[0][1].text, /监控主机网络/);
   await service.sendIncidentNotification({ failing: 1, total: 10 }, true);
   assert.match(calls.mail[1].subject, /恢复/);
@@ -119,6 +166,16 @@ test('the incident message explains that the monitor side is the likely cause', 
 test('a failing channel is reported without blocking the others or throwing', async () => {
   const { service, calls } = recordingService();
   service.http = { get: async () => { throw new Error('bark down'); }, post: async (...args) => { calls.post.push(args); } };
-  const results = await service.sendNotification({ name: 'N', protocol: 'vless', server: 's', port: 1 }, { online: false, statusChanged: true });
+  const results = await service.sendAlertDigest([offlineItem()], { now: NOW });
   assert.deepEqual(results.map(item => [item.service, item.success]), [['bark', false], ['email', true], ['telegram', true]]);
+});
+
+test('the channel test sends a sample of the real offline alert', async () => {
+  const { service, calls } = recordingService();
+  const result = await service.testNotification('telegram');
+  assert.equal(result.success, true);
+  assert.equal(calls.post.length, 1);
+  assert.match(calls.post[0][1].text, /测试通知 · 节点离线/);
+  assert.match(calls.post[0][1].text, /诊断：入口端口无响应/);
+  assert.equal(calls.get.length, 0, 'only the tested channel is used');
 });

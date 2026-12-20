@@ -79,20 +79,22 @@ test('reverse backends complete the msr-v1 handshake and run signed tasks', asyn
   assert.match(fake.seen[0].Nodes[0].Payload, /^name: aaa$/m);
 });
 
-test('reverse links with a wrong token or a replayed nonce are rejected', async () => {
+test('reverse links with a wrong token or a replayed nonce are rejected', async t => {
   const { manager, base, close } = await setup();
   const record = manager.create({ name: 'pi', type: 'reverse' });
   const url = `${base}/miaospeed/reverse/${record.id}`;
+  let first;
+  t.after(async () => { first?.ws.terminate(); await close(); });
   await assert.rejects(fakeMiaospeed(url, 'wrong-token').ready, /signature mismatch/);
-  const first = fakeMiaospeed(url, record.token, { nonce: 'same', timestamp: Math.floor(Date.now() / 1000) });
+  first = fakeMiaospeed(url, record.token, { nonce: 'same', timestamp: Math.floor(Date.now() / 1000) });
   await first.ready;
   await assert.rejects(fakeMiaospeed(url, record.token, { nonce: 'same', timestamp: Math.floor(Date.now() / 1000) }).ready, /replayed/);
   first.ws.close();
-  await close();
 });
 
-test('unknown or disabled reverse backends get 404, other paths are left alone', async () => {
+test('unknown or disabled reverse backends get 404, other paths are left alone', async t => {
   const { manager, base, close } = await setup();
+  t.after(close);
   const record = manager.create({ name: 'pi', type: 'reverse' });
   manager.update(record.id, { enabled: false });
   for (const id of [record.id, 'm-nothere']) {
@@ -104,13 +106,13 @@ test('unknown or disabled reverse backends get 404, other paths are left alone',
     assert.equal(status, 404);
   }
   assert.equal(manager.handleUpgrade({ url: '/elsewhere' }, null, null), false);
-  await close();
 });
 
-test('tasks waiting for a busy reverse backend fail fast when it disconnects', async () => {
+test('tasks waiting for a busy reverse backend fail fast when it disconnects', async t => {
   const { manager, base, close } = await setup();
   const record = manager.create({ name: 'pi', type: 'reverse' });
   const fake = fakeMiaospeed(`${base}/miaospeed/reverse/${record.id}`, record.token);
+  t.after(async () => { fake.ws.terminate(); await close(); });
   await fake.ready;
   const [session] = manager.reverse.get(record.id);
   session.busy = true;
@@ -118,7 +120,6 @@ test('tasks waiting for a busy reverse backend fail fast when it disconnects', a
   fake.ws.close();
   await assert.rejects(waiting, /已断开/);
   await assert.rejects(manager.runTask(record.id, { matrices: [], nodes: [] }), /未连接/);
-  await close();
 });
 
 test('forward backends are validated and tokens never appear in list()', () => {

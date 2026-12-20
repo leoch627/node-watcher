@@ -7,7 +7,7 @@ const { speedPasses, passResult } = require('./deepTest');
 const scripts = require('../miaospeed/scripts');
 const reportService = require('./report');
 const {
-  ROW, FONT, BORDER, MUTED, INK, FAILED_FILL, SPEED_SCALE, pick, protocolLabel, cell, nameCell, latencyCell,
+  ROW, FONT, BORDER, MUTED, INK, SPEED_SCALE, pick, protocolLabel, cell, pill, rowBackground, nameCell, latencyCell,
   header, verticals, rowLine, title, footer, nameWidth, toPng, formatTime
 } = require('./render/table');
 
@@ -59,7 +59,9 @@ function filterLabel(filter = {}) {
 
 function speedCell(x, y, w, value) {
   if (value == null) return cell(x, y, w, '-', { color: MUTED });
-  return cell(x, y, w, formatSpeed(value), { fill: value > 0 ? pick(SPEED_SCALE, (value * 8) / 1e6) : FAILED_FILL, color: value > 0 ? INK : MUTED });
+  if (!(value > 0)) return cell(x, y, w, '0', { color: MUTED });
+  const mbps = (value * 8) / 1e6;
+  return pill(x, y, w, formatSpeed(value), { fill: pick(SPEED_SCALE, mbps), color: mbps > 300 ? '#ffffff' : INK });
 }
 
 async function renderSpeed(job, { appVersion = '', sort = null } = {}) {
@@ -94,6 +96,7 @@ async function renderSpeed(job, { appVersion = '', sort = null } = {}) {
   rows.forEach((row, position) => {
     const result = row.result;
     x = 0;
+    body += rowBackground(y, width, position);
     for (const column of columns) {
       const w = column.width;
       switch (column.key) {

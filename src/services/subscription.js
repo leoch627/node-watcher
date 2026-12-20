@@ -45,14 +45,20 @@ class SubscriptionService {
     return String((await this.fetchResponse(url)).data || '');
   }
 
+  // Content plus the traffic info airports send in `subscription-userinfo`.
+  async fetchWithInfo(url) {
+    const response = await this.fetchResponse(url);
+    return { content: String(response.data || ''), userinfo: parseUserinfo(response.headers?.['subscription-userinfo']) };
+  }
+
   async getNodes(subscriptionUrl) {
-    const content = await this.fetchSubscription(subscriptionUrl);
+    const { content, userinfo } = await this.fetchWithInfo(subscriptionUrl);
     const result = nodeParser.parseContent(content);
     if (result.proxies.length === 0) {
       throw new Error(result.errors[0]?.error || 'No supported nodes found');
     }
     logger.info(`Parsed ${result.proxies.length} ${result.format} nodes`);
-    return result;
+    return { ...result, ...(userinfo ? { userinfo } : {}) };
   }
 
   parseContent(content) {

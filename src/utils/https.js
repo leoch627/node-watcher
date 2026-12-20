@@ -350,13 +350,10 @@ class HttpsListener {
 const createHttpsListener = options => new HttpsListener(options);
 
 module.exports = {
-  ACME_PREFIX,
-  HttpsListener,
   createHttpsListener,
   httpsConfigFromEnv,
   acmeChallenge,
   httpsRedirect,
   redirectLocation,
-  isRedirectExempt,
-  inspectPair
+  isRedirectExempt
 };

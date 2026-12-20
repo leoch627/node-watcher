@@ -84,6 +84,14 @@ class ConfigManager {
           ? Math.max(0, parseInt(process.env.RETRY_ATTEMPTS, 10) || 0) : 1,
         // Consecutive failed checks before a node is reported offline.
         failureThreshold: parseInt(process.env.FAILURE_THRESHOLD, 10) || 2,
+        // Consecutive successful checks before a node that was reported offline is reported back.
+        recoveryThreshold: 2,
+        notifyRecovery: true,
+        // A node that goes down flapCount times within flapWindowMinutes is reported once as
+        // flapping and then stays quiet until it has not changed state for flapWindowMinutes.
+        flapDetection: true,
+        flapCount: 3,
+        flapWindowMinutes: 60,
         // How often subscriptions are re-downloaded (independent of the probe interval).
         subscriptionRefreshMinutes: parseInt(process.env.SUBSCRIPTION_REFRESH_MINUTES, 10) || 30,
         // Drop nodes a subscription no longer lists; off = keep them listed (unchecked) as retired.
@@ -187,6 +195,14 @@ class ConfigManager {
     return value;
   }
 
+  updateImport(id, updates) {
+    const index = (this.config.imports || []).findIndex(item => item.id === id);
+    if (index < 0) return null;
+    this.config.imports[index] = { ...this.config.imports[index], ...updates, id };
+    this.saveConfig();
+    return this.config.imports[index];
+  }
+
   removeImport(id) {
     const before = (this.config.imports || []).length;
     this.config.imports = (this.config.imports || []).filter(item => item.id !== id);
@@ -194,15 +210,49 @@ class ConfigManager {
     return this.saveConfig();
   }
 
-  addNodeExclusion(nodeName) {
+  addNodeExclusion(nodeName, label = null) {
     if (!this.config.excludeNodes) {
       this.config.excludeNodes = [];
     }
+    let changed = false;
     if (!this.config.excludeNodes.includes(nodeName)) {
       this.config.excludeNodes.push(nodeName);
-      return this.saveConfig();
+      changed = true;
     }
-    return true;
+    if (label && typeof label === 'string') {
+      if (!this.config.excludeNodeLabels || typeof this.config.excludeNodeLabels !== 'object') {
+        this.config.excludeNodeLabels = {};
+      }
+      if (this.config.excludeNodeLabels[nodeName] !== label) {
+        this.config.excludeNodeLabels[nodeName] = label;
+        changed = true;
+      }
+    }
+    return changed ? this.saveConfig() : true;
+  }
+
+  removeNodeExclusion(nodeName) {
+    if (!Array.isArray(this.config.excludeNodes)) return false;
+    const before = this.config.excludeNodes.length;
+    this.config.excludeNodes = this.config.excludeNodes.filter(item => item !== nodeName);
+    if (this.config.excludeNodeLabels && typeof this.config.excludeNodeLabels === 'object') {
+      delete this.config.excludeNodeLabels[nodeName];
+    }
+    if (this.config.excludeNodes.length === before) return false;
+    return this.saveConfig();
+  }
+
+  clearNodeExclusions() {
+    this.config.excludeNodes = [];
+    if (this.config.excludeNodeLabels) this.config.excludeNodeLabels = {};
+    return this.saveConfig();
+  }
+
+  getExcludedNodes() {
+    const labels = this.config.excludeNodeLabels && typeof this.config.excludeNodeLabels === 'object'
+      ? this.config.excludeNodeLabels
+      : {};
+    return (this.config.excludeNodes || []).map(id => ({ id, name: labels[id] || id }));
   }
 
   removeSubscription(id) {

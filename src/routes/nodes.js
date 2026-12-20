@@ -70,10 +70,74 @@ router.get('/public', (req, res) => {
   }
 });
 
+const latencyHours = req => Math.max(1, Math.min(168, Number(req.query.hours) || 168));
+
+// Latency chart of every node on one probe: summary plus per-bucket average and loss (%), compact.
+router.get('/latency', (req, res) => {
+  try {
+    const probe = probeFrom(req);
+    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    const hours = latencyHours(req);
+    const now = Date.now();
+    const nodes = {};
+    let frame = null;
+    for (const status of probe.monitor.getAllStatus()) {
+      const { start, step, count, series, summary } = probe.monitor.latencySeries(status.node.id, hours, now);
+      frame = { start, step, count };
+      nodes[status.node.id] = {
+        summary,
+        avg: series.map(item => (item?.avg == null ? null : Math.round(item.avg))),
+        loss: series.map(item => (item ? Math.round(((item.total - item.ok) / item.total) * 100) : null))
+      };
+    }
+    if (!frame) {
+      const { start, step, count } = probe.monitor.latencySeries('', hours, now);
+      frame = { start, step, count };
+    }
+    res.json({
+      success: true,
+      probe: { id: probe.id, name: probe.name },
+      oneRtt: config.getConfig().monitoring?.unifiedDelay !== false,
+      ...frame,
+      nodes
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Full latency series of one node (min / max / standard deviation per bucket) for the detail chart.
+router.get('/:id/latency', (req, res) => {
+  try {
+    const probe = probeFrom(req);
+    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    const status = probe.monitor.getNodeStatus(req.params.id);
+    if (!status) return res.status(404).json({ success: false, error: 'Node not found' });
+    res.json({
+      success: true,
+      probe: { id: probe.id, name: probe.name },
+      oneRtt: config.getConfig().monitoring?.unifiedDelay !== false,
+      ...probe.monitor.latencySeries(req.params.id, latencyHours(req))
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Trigger manual health check
 router.post('/check', async (req, res) => {
   try {
-    const job = await schedulerService.runHealthCheck({ reload: req.body?.reload === true });
+    const nodeIds = Array.isArray(req.body?.nodeIds) && req.body.nodeIds.length > 0
+      ? req.body.nodeIds.map(String)
+      : null;
+    const only = typeof req.body?.probeId === 'string' && req.body.probeId
+      ? [req.body.probeId]
+      : null;
+    const job = await schedulerService.runHealthCheck({
+      reload: req.body?.reload === true,
+      only,
+      nodeIds
+    });
     res.json({
       success: true,
       message: 'Health check completed',
@@ -119,11 +183,65 @@ router.post('/reload', async (req, res) => {
   }
 });
 
+function findNodeLabel(id) {
+  const all = [...(schedulerService.nodes || []), ...(schedulerService.retiredNodes || [])];
+  const node = all.find(item => item.id === id || item.name === id);
+  if (!node) return null;
+  return node.subscription ? `${node.name} (${node.subscription})` : node.name;
+}
+
+// Excluded nodes management
+router.get('/excluded', (req, res) => {
+  res.json({ success: true, excluded: config.getExcludedNodes() });
+});
+
+router.post('/batch-exclude', async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.nodeIds) ? req.body.nodeIds.map(String).filter(Boolean) : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, error: 'nodeIds array is required' });
+    }
+    for (const id of ids) {
+      config.addNodeExclusion(id, findNodeLabel(id));
+    }
+    const nodes = await schedulerService.rebuildNodes();
+    return res.json({
+      success: true,
+      excludedCount: ids.length,
+      nodeCount: nodes.length
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.delete('/excluded', async (req, res) => {
+  try {
+    config.clearNodeExclusions();
+    const nodes = await schedulerService.rebuildNodes();
+    res.json({ success: true, nodeCount: nodes.length });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.delete('/excluded/:id', async (req, res) => {
+  try {
+    if (!config.removeNodeExclusion(req.params.id)) {
+      return res.status(404).json({ success: false, error: 'Excluded node not found' });
+    }
+    const nodes = await schedulerService.rebuildNodes();
+    return res.json({ success: true, nodeCount: nodes.length });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Delete (Exclude) a node
 router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    config.addNodeExclusion(id);
+    config.addNodeExclusion(id, findNodeLabel(id));
     
     // Rebuild the node list to apply the exclusion
     const nodes = await schedulerService.rebuildNodes();

@@ -3,30 +3,30 @@
 const svg = require('./render/svg');
 const scripts = require('../miaospeed/scripts');
 const {
-  ROW, MUTED, INK, protocolLabel, cell, nameCell, latencyCell, header, verticals, rowLine, title, footer, nameWidth, toPng, formatTime
+  ROW, MUTED, INK, protocolLabel, cell, pill, rowBackground, nameCell, latencyCell, header, verticals, rowLine, title, footer, nameWidth, toPng, formatTime
 } = require('./render/table');
 
-const STATUS_FILL = {
-  unlocked: '#bae67e', limited: '#fd9a5c', blocked: '#ef6b73', na: '#d4d3d4', error: '#9ee3f1'
+// Soft fill and text colour per unlock status (the scripts' own colours map onto these statuses).
+const STATUS_STYLE = {
+  unlocked: ['#dcfce7', '#166534'], limited: ['#ffedd5', '#9a3412'], blocked: ['#fee2e2', '#991b1b'],
+  na: ['#f4f4f5', '#71717a'], error: ['#e0f2fe', '#075985']
 };
-
-// The scripts report their own background colour ("r,g,b"); use it like Koipy does.
-function fillOf(value) {
-  const rgb = String(value.background || '').match(/^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/);
-  if (rgb && rgb.slice(1).every(part => Number(part) <= 255)) return `rgb(${rgb[1]},${rgb[2]},${rgb[3]})`;
-  return STATUS_FILL[value.status] || '#f3f4f6';
-}
+const STATUS_FILL = Object.fromEntries(Object.entries(STATUS_STYLE).map(([key, [fill]]) => [key, fill]));
 
 function serviceCell(x, y, width, value) {
   if (!value) return cell(x, y, width, '-', { color: MUTED });
-  const label = svg.truncate(value.text || value.status, width - 16, 14);
-  return cell(x, y, width, label, { fill: fillOf(value), color: INK, size: 14 });
+  const [fill, color] = STATUS_STYLE[value.status] || STATUS_STYLE.na;
+  const label = svg.truncate(value.text || value.status, width - 24, 14);
+  return pill(x, y, width, label, { fill, color, size: 14 });
 }
 
 // "解锁占比" cell: percentage plus a thin bar along the bottom edge.
 function ratioCell(x, y, width, ratio) {
-  const bar = Math.round((width - 2) * ratio);
-  return `${cell(x, y, width, `${(ratio * 100).toFixed(1)}%`, { size: 14 })}${bar > 0 ? svg.rect(x + 1, y + ROW - 5, bar, 4, '#bae67e') : ''}`;
+  const track = width - 24;
+  const bar = Math.round(track * ratio);
+  return `${svg.text(x + width / 2, y + ROW / 2 - 4, `${(ratio * 100).toFixed(1)}%`, { size: 14, color: INK, anchor: 'middle', weight: 600 })}`
+    + `<rect x="${x + 12}" y="${y + ROW - 11}" width="${track}" height="4" rx="2" fill="#e4e4e7"/>`
+    + (bar > 0 ? `<rect x="${x + 12}" y="${y + ROW - 11}" width="${bar}" height="4" rx="2" fill="#22c55e"/>` : '');
 }
 
 function regionLabel(status) {
@@ -60,6 +60,7 @@ class ReportService {
     let y = 44 + ROW;
     rows.forEach((status, position) => {
       let x = 0;
+      body += rowBackground(y, width, position);
       for (const column of table) {
         const w = column.width;
         if (column.key === 'index') body += cell(x, y, w, String(position + 1), { color: MUTED });
@@ -84,9 +85,9 @@ class ReportService {
     }
     if (ratioRow && rows.length) {
       let x = 0;
-      body += svg.rect(0, y, width, ROW, '#f8fafc');
+      body += svg.rect(0, y, width, ROW, '#f4f4f5') + `<line x1="0" y1="${y}" x2="${width}" y2="${y}" stroke="#d4d4d8"/>`;
       for (const column of table) {
-        if (column.key === 'name') body += cell(x, y, column.width, '解锁占比', { anchor: 'start', color: INK });
+        if (column.key === 'name') body += cell(x, y, column.width, '解锁占比', { anchor: 'start', color: INK, weight: 600 });
         if (column.key.startsWith('s:')) {
           const id = column.key.slice(2);
           const unlocked = rows.filter(status => status.media?.services?.[id]?.status === 'unlocked').length;

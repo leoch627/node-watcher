@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const config = require('../utils/config');
+const schedulerService = require('../services/scheduler');
 
 // Get all manual nodes
 router.get('/', (req, res) => {
@@ -19,7 +20,7 @@ router.get('/', (req, res) => {
 });
 
 // Add manual node
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   try {
     const { name, protocol, address, port, enabled } = req.body;
 
@@ -55,6 +56,7 @@ router.post('/', (req, res) => {
       port: portNum,
       enabled: enabled !== false
     });
+    await schedulerService.rebuildNodes();
 
     res.json({
       success: true,
@@ -69,7 +71,7 @@ router.post('/', (req, res) => {
 });
 
 // Update manual node
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
@@ -101,6 +103,7 @@ router.put('/:id', (req, res) => {
     const success = config.updateManualNode(id, updates);
 
     if (success) {
+      await schedulerService.rebuildNodes();
       res.json({
         success: true,
         message: 'Manual node updated successfully'
@@ -120,12 +123,13 @@ router.put('/:id', (req, res) => {
 });
 
 // Delete manual node
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const success = config.removeManualNode(id);
 
     if (success) {
+      await schedulerService.rebuildNodes();
       res.json({
         success: true,
         message: 'Manual node removed successfully'

@@ -10,6 +10,238 @@ function clip(value, length) {
   return text.length > length ? `${text.slice(0, length - 1)}…` : text;
 }
 
+// Alert times are read on a phone, not on the server: the Docker image runs in UTC, so default to
+// China time unless TZ says otherwise.
+const TIME_ZONE = process.env.TZ || 'Asia/Shanghai';
+
+function makeFormatter(options) {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { ...options, timeZone: TIME_ZONE, hourCycle: 'h23' });
+  } catch (_) {
+    return new Intl.DateTimeFormat('zh-CN', { ...options, hourCycle: 'h23' });
+  }
+}
+const dayFormat = makeFormatter({ month: '2-digit', day: '2-digit' });
+const timeFormat = makeFormatter({ hour: '2-digit', minute: '2-digit' });
+
+// "10:56" today, "12/11 10:56" otherwise.
+function clock(value, now = Date.now()) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+  const day = dayFormat.format(date);
+  return day === dayFormat.format(new Date(now)) ? timeFormat.format(date) : `${day} ${timeFormat.format(date)}`;
+}
+
+// "离线 12 分钟" but "离线不到 1 分钟".
+const spaced = (label, text) => (text.startsWith('不到') ? `${label}${text}` : `${label} ${text}`);
+
+function duration(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60000));
+  if (minutes < 1) return '不到 1 分钟';
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours < 24) return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days} 天 ${hours % 24} 小时` : `${days} 天`;
+}
+
+// Main latency as shown on the dashboard: 1-RTT when that setting is on and measured, else HTTP.
+function delayText(status, oneRtt, { last = false } = {}) {
+  if (!status) return null;
+  const rtt = last ? status.lastRtt : status.rtt;
+  const http = last ? status.lastResponseTime : status.responseTime;
+  const value = oneRtt && rtt > 0 ? rtt : http;
+  return Number.isFinite(value) && value > 0 ? `${value} ms` : null;
+}
+
+const entryOf = node => `${node.server || node.address || '-'}:${node.port || '-'}`;
+const sinceOf = status => status?.outageStart || status?.downSince || status?.lastCheck;
+
+// Other probes' view of the node ("本机 离线；上海联通 在线 120 ms"); empty with a single probe.
+function probeView(item) {
+  if (!item.others?.length) return '';
+  return item.others.map(other => `${other.name} ${other.online === true ? `在线${other.delay ? ` ${other.delay}` : ''}` : other.online === false ? '离线' : '无数据'}`).join('；');
+}
+
+function uptimeText(value) {
+  return Number.isFinite(value) ? `24h 在线率 ${value}%` : '';
+}
+
+// --- digest: every alert of one check round in one message -------------------------------------
+//
+// item: { kind: offline | recovered | flapping | stable, node, status, others, diagnosis,
+//         uptime24h, sourceIssue }
+
+function offlineDetails(item, { now }) {
+  const { status } = item;
+  const since = sinceOf(status);
+  const lines = [];
+  if (since) {
+    const failures = status.consecutiveFailures > 1 ? `，连续 ${status.consecutiveFailures} 次检测失败` : '';
+    lines.push(`离线：${clock(since, now)} 起，已 ${duration(now - Date.parse(since))}${failures}`);
+  }
+  if (item.diagnosis) {
+    lines.push(`诊断：${item.diagnosis.summary}`);
+    if (item.diagnosis.detail) lines.push(`　　${item.diagnosis.detail}`);
+  }
+  return lines;
+}
+
+function contextLine(item, oneRtt, prefix) {
+  const before = delayText(item.status, oneRtt, { last: true });
+  return [before ? `${prefix}${before}` : '', uptimeText(item.uptime24h)].filter(Boolean).join(' · ');
+}
+
+function singleAlert(item, { oneRtt, flapWindowMinutes, now }) {
+  const { node, status } = item;
+  const name = node.name;
+  const source = node.source?.name || node.subscription;
+  const header = [`入口：${entryOf(node)}${node.protocol ? `（${node.protocol}）` : ''}`, ...(source ? [`来源：${source}`] : [])];
+  const probes = probeView(item);
+  const tail = [...(probes ? [`探针：${probes}`] : []), ...(item.sourceIssue ? [`⚠️ ${item.sourceIssue}`] : [])];
+  if (item.kind === 'offline') {
+    const context = contextLine(item, oneRtt, '离线前延迟 ');
+    return {
+      online: false, icon: '🔴', title: `节点离线：${name}`,
+      message: [...header, ...offlineDetails(item, { now }), ...tail, ...(context ? [context] : [])].join('\n')
+    };
+  }
+  if (item.kind === 'recovered') {
+    const since = sinceOf(status);
+    const current = delayText(status, oneRtt);
+    return {
+      online: true, icon: '🟢', title: `节点恢复：${name}`,
+      message: [
+        ...(since ? [`${spaced('离线', duration(now - Date.parse(since)))}（${clock(since, now)} – ${clock(now, now)}）`] : []),
+        ...(current ? [`当前延迟：${current}`] : []),
+        ...header, ...tail
+      ].join('\n')
+    };
+  }
+  if (item.kind === 'flapping') {
+    const state = status.online === false ? '当前离线' : `当前在线${delayText(status, oneRtt) ? ` ${delayText(status, oneRtt)}` : ''}`;
+    return {
+      online: false, icon: '🟠', title: `节点频繁掉线：${name}`,
+      message: [
+        `${flapWindowMinutes} 分钟内掉线 ${status.downEvents?.length || 0} 次，${state}${Number.isFinite(item.uptime24h) ? `，${uptimeText(item.uptime24h)}` : ''}`,
+        ...header,
+        ...(status.online === false && item.diagnosis ? [`诊断：${item.diagnosis.summary}`] : []),
+        ...tail,
+        `已暂停这个节点的掉线 / 恢复提醒；连续 ${flapWindowMinutes} 分钟没有状态变化后，再通知一次它的最终状态。`
+      ].join('\n')
+    };
+  }
+  // stable
+  const down = status.online === false;
+  const steady = duration(now - Date.parse(status.lastChangeAt || status.lastCheck));
+  const current = delayText(status, oneRtt);
+  return {
+    online: !down, icon: down ? '🔴' : '🔵', title: `${down ? '节点持续离线' : '节点已稳定'}：${name}`,
+    message: [
+      down ? `已持续离线 ${steady}，恢复正常提醒（恢复上线时会通知）` : `已连续 ${steady} 没有掉线${current ? `，当前延迟 ${current}` : ''}，恢复正常提醒`,
+      ...header, ...(down ? offlineDetails(item, { now }).filter(line => line.startsWith('诊断') || line.startsWith('　')) : []), ...tail
+    ].join('\n')
+  };
+}
+
+function nodeLine(item, text) {
+  const probes = probeView(item);
+  return ` · ${item.node.name}${text ? ` — ${text}` : ''}${probes ? `（${probes}）` : ''}`;
+}
+
+function offlineSection(items, { oneRtt, now }) {
+  const lines = [`🔴 离线（${items.length}）`];
+  // Nodes behind the same entry host usually fail together: show the entry and its verdict once.
+  const groups = new Map();
+  for (const item of items) {
+    const host = item.node.server || item.node.address || '-';
+    if (!groups.has(host)) groups.set(host, []);
+    groups.get(host).push(item);
+  }
+  let listed = 0;
+  for (const [host, group] of groups) {
+    if (listed >= MAX_LISTED_NODES) break;
+    const several = group.length > 1;
+    const kinds = new Set(group.map(item => item.diagnosis?.kind || null));
+    // A verdict every node of the entry shares is printed once under the entry.
+    const shared = several && kinds.size === 1 && group[0].diagnosis ? group[0].diagnosis.summary : null;
+    if (several) {
+      lines.push(`入口 ${host} — ${group.length} 个节点同时离线`);
+      if (shared) lines.push(`　诊断：${shared}`);
+    }
+    for (const item of group) {
+      if (listed >= MAX_LISTED_NODES) break;
+      const since = sinceOf(item.status);
+      const before = delayText(item.status, oneRtt, { last: true });
+      lines.push(nodeLine(item, [
+        several ? `:${item.node.port}` : entryOf(item.node),
+        since ? `${clock(since, now)} 起` : '',
+        before ? `离线前 ${before}` : ''
+      ].filter(Boolean).join(' · ')));
+      if (!shared && item.diagnosis) lines.push(`　诊断：${item.diagnosis.summary}`);
+      listed += 1;
+    }
+  }
+  if (items.length > listed) lines.push(`…另有 ${items.length - listed} 个节点`);
+  return lines;
+}
+
+function listSection(title, items, describe) {
+  const lines = [`${title}（${items.length}）`];
+  for (const item of items.slice(0, MAX_LISTED_NODES)) lines.push(nodeLine(item, describe(item)));
+  if (items.length > MAX_LISTED_NODES) lines.push(`…另有 ${items.length - MAX_LISTED_NODES} 个节点`);
+  return lines;
+}
+
+function digestAlert(items, options = {}) {
+  const settings = { oneRtt: true, flapWindowMinutes: 60, ...options, now: options.now || Date.now() };
+  const { oneRtt, flapWindowMinutes, now } = settings;
+  if (items.length === 1) return singleAlert(items[0], settings);
+  const of = kind => items.filter(item => item.kind === kind);
+  const offline = of('offline');
+  const flapping = of('flapping');
+  const stable = of('stable');
+  const recovered = of('recovered');
+  const stableDown = stable.filter(item => item.status.online === false);
+  const bad = offline.length + flapping.length + stableDown.length;
+  const parts = [
+    offline.length ? `${offline.length} 个离线` : '', flapping.length ? `${flapping.length} 个频繁掉线` : '',
+    stable.length ? `${stable.length} 个已稳定` : '', recovered.length ? `${recovered.length} 个恢复` : ''
+  ].filter(Boolean);
+  const sections = [];
+  if (offline.length) sections.push(offlineSection(offline, settings));
+  if (flapping.length) {
+    sections.push([...listSection('🟠 频繁掉线，已暂停提醒', flapping, item => [
+      `${flapWindowMinutes} 分钟内掉线 ${item.status.downEvents?.length || 0} 次`,
+      item.status.online === false ? '当前离线' : `当前在线${delayText(item.status, oneRtt) ? ` ${delayText(item.status, oneRtt)}` : ''}`
+    ].join(' · ')), `　连续 ${flapWindowMinutes} 分钟无状态变化后再通知最终状态`]);
+  }
+  if (stable.length) {
+    sections.push(listSection('🔵 抖动结束', stable, item => {
+      const steady = duration(now - Date.parse(item.status.lastChangeAt || item.status.lastCheck));
+      return item.status.online === false
+        ? `持续离线 ${steady}${item.diagnosis ? ` · ${item.diagnosis.summary}` : ''}`
+        : `稳定在线 ${steady}${delayText(item.status, oneRtt) ? ` · ${delayText(item.status, oneRtt)}` : ''}`;
+    }));
+  }
+  if (recovered.length) {
+    sections.push(listSection('🟢 恢复', recovered, item => {
+      const since = sinceOf(item.status);
+      const current = delayText(item.status, oneRtt);
+      return [since ? spaced('离线', duration(now - Date.parse(since))) : '', current ? `当前 ${current}` : ''].filter(Boolean).join(' · ');
+    }));
+  }
+  const issues = [...new Set(items.map(item => item.sourceIssue).filter(Boolean))];
+  if (issues.length) sections.push(issues.map(issue => `⚠️ ${issue}`));
+  return {
+    online: bad === 0,
+    icon: offline.length || stableDown.length ? '🔴' : flapping.length ? '🟠' : '🟢',
+    title: `节点状态：${parts.join(' · ')}`,
+    message: [...sections.map(lines => lines.join('\n')), `检测时间：${clock(now, now)}`].join('\n\n')
+  };
+}
+
 class NotificationService {
   constructor(dependencies = {}) {
     this.http = dependencies.http || axios;
@@ -41,9 +273,21 @@ class NotificationService {
     }
   }
 
-  async sendNotification(node, status) {
-    if (!status.statusChanged) return [];
-    return this.dispatchAlert(this.getAlert(node, status), node.name);
+  hasEnabledChannel() {
+    const notifications = this.config.getConfig().notifications || {};
+    return ['bark', 'email', 'telegram'].some(key => notifications[key]?.enabled);
+  }
+
+  // Every node alert of one check round (all probes) as a single message.
+  async sendAlertDigest(items, options = {}) {
+    if (!items?.length) return [];
+    const label = items.length === 1 ? items[0].node.name : `${items.length} nodes`;
+    return this.dispatchAlert(this.getDigestAlert(items, options), label);
+  }
+
+  getDigestAlert(items, options = {}) {
+    const alert = digestAlert(items, options);
+    return { ...alert, subject: `[Node Watcher] ${alert.title}` };
   }
 
   // Sends one alert to every enabled channel concurrently. Channel senders never reject.
@@ -56,65 +300,24 @@ class NotificationService {
     return Promise.all(tasks);
   }
 
-  // One message for several nodes that changed state in the same check cycle.
-  async sendBatchNotification(kind, entries, probeName = null) {
-    if (!entries.length) return [];
-    return this.dispatchAlert(this.getBatchAlert(kind, entries, probeName), `${entries.length} nodes`);
-  }
-
   // Sent instead of per-node alerts when (almost) every node fails at once: that points at the
   // probe's own network or its miaospeed, not at the nodes.
-  async sendIncidentNotification({ failing, total }, resolved = false, probeName = null) {
-    return this.dispatchAlert(this.getIncidentAlert({ failing, total }, resolved, probeName), 'incident');
+  async sendIncidentNotification({ failing, total, since = null }, resolved = false, probeName = null) {
+    return this.dispatchAlert(this.getIncidentAlert({ failing, total, since }, resolved, probeName), 'incident');
   }
 
-  getAlert(node, status) {
-    const online = Boolean(status.online);
-    const state = online ? '已恢复' : '已离线';
-    const title = online ? '节点恢复通知' : '节点离线告警';
-    const address = node.server || node.address || '-';
-    const checkedAt = new Date(status.lastCheck || Date.now()).toLocaleString('zh-CN', { hour12: false });
-    const probe = status.probeName ? ` @ ${status.probeName}` : '';
-    return {
-      online,
-      title,
-      subject: `[Node Watcher] ${title} - ${node.name}${probe}`,
-      message: [
-        `节点: ${node.name}`,
-        ...(status.probeName ? [`探针: ${status.probeName}`] : []),
-        `状态: ${state}`,
-        `协议: ${node.protocol || '-'}`,
-        `地址: ${address}:${node.port || '-'}`,
-        `检测时间: ${checkedAt}`,
-        ...(!online ? [`错误: ${status.error || '连接超时'}`] : [])
-      ].join('\n')
-    };
-  }
-
-  getBatchAlert(kind, entries, probeName = null) {
-    const online = kind === 'recovered';
-    const title = `${online ? '节点恢复通知' : '节点离线告警'}（${entries.length} 个节点${probeName ? ` @ ${probeName}` : ''}）`;
-    const lines = entries.slice(0, MAX_LISTED_NODES).map(({ node, status }) => {
-      const detail = online ? '' : ` — ${clip(status?.error || '连接超时', 60)}`;
-      return `${online ? '🟢' : '🔴'} ${node.name} (${node.server || node.address || '-'}:${node.port || '-'})${detail}`;
-    });
-    if (entries.length > MAX_LISTED_NODES) lines.push(`…另有 ${entries.length - MAX_LISTED_NODES} 个节点`);
-    const checkedAt = new Date().toLocaleString('zh-CN', { hour12: false });
-    return {
-      online,
-      title,
-      subject: `[Node Watcher] ${title}`,
-      message: [...lines, `检测时间: ${checkedAt}`].join('\n')
-    };
-  }
-
-  getIncidentAlert({ failing, total }, resolved, probeName = null) {
+  getIncidentAlert({ failing, total, since = null }, resolved, probeName = null) {
     const where = probeName ? `探针 ${probeName}` : '监控主机';
     const title = `${resolved ? '检测已恢复正常' : '大量节点同时检测失败'}${probeName ? ` @ ${probeName}` : ''}`;
+    const now = Date.now();
+    const lasted = since ? `（持续 ${duration(now - Date.parse(since))}）` : '';
     const message = resolved
-      ? `${where}的失败节点已降至 ${failing}/${total}，逐节点告警恢复。`
-      : `${where}上 ${failing}/${total} 个节点同时检测失败，更可能是${where}${probeName ? ' 的' : ''}网络或 miaospeed 异常而非节点本身故障，已暂停该处的逐节点告警。`;
-    return { online: resolved, title, subject: `[Node Watcher] ${title}`, message };
+      ? `${where}的失败节点已降至 ${failing}/${total}${lasted}，逐节点告警恢复。`
+      : [
+        `${where}上 ${failing}/${total} 个节点连续两轮同时检测失败${since ? `，${clock(since, now)} 起` : ''}。`,
+        `更可能是${where}${probeName ? ' 的' : ''}网络、DNS 或 miaospeed 异常，而不是这些节点本身故障；已暂停该处的逐节点告警，恢复后会通知。`
+      ].join('\n');
+    return { online: resolved, icon: resolved ? '🟢' : '🔴', title, subject: `[Node Watcher] ${title}`, message };
   }
 
   async pushBark(alert, label) {
@@ -181,7 +384,7 @@ class NotificationService {
       }
 
       const message = clip(
-        `<b>${alert.online ? '🟢' : '🔴'} ${escapeHtml(alert.title)}</b>\n\n${escapeHtml(alert.message)}`, 3900
+        `<b>${alert.icon || (alert.online ? '🟢' : '🔴')} ${escapeHtml(alert.title)}</b>\n\n${escapeHtml(alert.message)}`, 3900
       );
 
       const url = `https://api.telegram.org/bot${telegramConfig.botToken}/sendMessage`;
@@ -200,41 +403,35 @@ class NotificationService {
     }
   }
 
-  // Per-node wrappers kept for the existing API and tests.
-  async sendBarkNotification(node, status) {
-    return this.pushBark(this.getAlert(node, status), node.name);
-  }
-
-  async sendEmailNotification(node, status) {
-    return this.pushEmail(this.getAlert(node, status), node.name);
-  }
-
-  async sendTelegramNotification(node, status) {
-    return this.pushTelegram(this.getAlert(node, status), node.name);
+  // A sample of what a real offline alert looks like, so the format can be checked on the phone.
+  sampleAlert(now = Date.now()) {
+    const minutes = value => new Date(now - value * 60000).toISOString();
+    const alert = this.getDigestAlert([{
+      kind: 'offline',
+      node: { name: '🇭🇰 示例节点 01', server: 'hk.example.com', port: 443, protocol: 'vless', source: { name: '示例订阅' } },
+      status: {
+        online: false, downSince: minutes(6), outageStart: minutes(6), consecutiveFailures: 3,
+        lastResponseTime: 312, lastRtt: 68, lastCheck: new Date(now).toISOString()
+      },
+      diagnosis: {
+        kind: 'timeout', summary: '入口端口无响应（服务器宕机、IP 被封或防火墙拦截）',
+        detail: '203.0.113.10:443 连接超时；DNS 正常 → 203.0.113.10'
+      },
+      uptime24h: 97.9,
+      others: []
+    }], { now });
+    return { ...alert, title: `测试通知 · ${alert.title}`, subject: `[Node Watcher] 测试通知 · ${alert.title}` };
   }
 
   async testNotification(service) {
-    const testNode = {
-      name: 'Test Node',
-      protocol: 'vmess',
-      address: 'test.example.com',
-      port: 443
-    };
-
-    const testStatus = {
-      online: false,
-      statusChanged: true,
-      lastCheck: new Date().toISOString(),
-      error: 'This is a test notification'
-    };
-
+    const alert = this.sampleAlert();
     switch (service) {
       case 'bark':
-        return await this.sendBarkNotification(testNode, testStatus);
+        return await this.pushBark(alert, 'test');
       case 'email':
-        return await this.sendEmailNotification(testNode, testStatus);
+        return await this.pushEmail(alert, 'test');
       case 'telegram':
-        return await this.sendTelegramNotification(testNode, testStatus);
+        return await this.pushTelegram(alert, 'test');
       default:
         return { success: false, error: 'Unknown service' };
     }

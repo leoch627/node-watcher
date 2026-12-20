@@ -185,4 +185,4 @@ function peekCertificate(url, { servername = null, timeoutMs = 8000 } = {}) {
   });
 }
 
-module.exports = { runOnSocket, connect, peekCertificate, normalizeFingerprint, validateTls, tlsOptions, TaskError };
+module.exports = { runOnSocket, connect, peekCertificate, normalizeFingerprint, validateTls, tlsOptions };

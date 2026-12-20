@@ -169,4 +169,4 @@ class LocalMiaospeed {
   }
 }
 
-module.exports = { LocalMiaospeed, resolveBinary };
+module.exports = { LocalMiaospeed };

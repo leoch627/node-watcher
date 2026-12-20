@@ -26,10 +26,11 @@ function stub(target, replacements) {
 test('a failed subscription refresh keeps the last good nodes instead of dropping them', async () => {
   const scheduler = new SchedulerService();
   let calls = 0;
+  const userinfo = { upload: 100, download: 200, total: 1000, expire: 1800000000 };
   const restore = stub(subscriptionService, {
     getNodes: async () => {
       calls += 1;
-      if (calls === 1) return { proxies: [proxy], errors: [] };
+      if (calls === 1) return { proxies: [proxy], errors: [], userinfo };
       throw new Error('ETIMEDOUT');
     }
   });
@@ -38,9 +39,11 @@ test('a failed subscription refresh keeps the last good nodes instead of droppin
     const first = await scheduler.loadSubscription(subscription);
     assert.equal(first.status.ok, true);
     assert.equal(first.nodes.length, 1);
+    assert.deepEqual(first.status.userinfo, userinfo);
     const second = await scheduler.loadSubscription(subscription);
     assert.equal(second.status.ok, false);
     assert.equal(second.status.stale, true);
+    assert.deepEqual(second.status.userinfo, userinfo);
     assert.deepEqual(second.nodes.map(node => node.id), first.nodes.map(node => node.id));
   } finally {
     restore();
@@ -180,68 +183,106 @@ test('a failed fetch neither retires nor drops nodes', async () => {
 });
 
 function alertHarness({ ok = true } = {}) {
-  const calls = { single: [], batch: [], incident: [], marked: [] };
+  const calls = { digest: [], incident: [], marked: [], diagnosed: [] };
   const outcome = () => [{ service: 'telegram', success: ok, ...(ok ? {} : { error: 'channel down' }) }];
   const restoreNotification = stub(notificationService, {
-    sendNotification: async (node, status) => { calls.single.push([node.id, status.online, status.statusChanged]); return outcome(); },
-    sendBatchNotification: async (kind, entries) => { calls.batch.push([kind, entries.length]); return outcome(); },
+    hasEnabledChannel: () => true,
+    sendAlertDigest: async items => { calls.digest.push(items.map(item => [item.kind, item.node.id])); return outcome(); },
     sendIncidentNotification: async (info, resolved) => { calls.incident.push([info.failing, info.total, resolved]); return outcome(); }
   });
   const restoreMonitor = stub(monitorService, {
     markAlertSent: (id, kind) => { calls.marked.push([id, kind]); }
   });
-  return { calls, restore: () => { restoreNotification(); restoreMonitor(); } };
+  // Never look up the sample hosts for real.
+  const diagnose = async nodes => { calls.diagnosed.push(nodes.map(node => node.id)); return new Map(nodes.map(node => [node.id, { kind: 'timeout', summary: 'timeout' }])); };
+  return { calls, diagnose, restore: () => { restoreNotification(); restoreMonitor(); } };
 }
 const result = (id, online, alertEvent = null) => ({ node: sample(id), online, alertEvent, error: online ? null : 'timeout' });
+const schedulerWith = harness => new SchedulerService({ diagnose: harness.diagnose });
 
-test('a single alert is sent as a normal notification and committed', async () => {
-  const scheduler = new SchedulerService();
-  const { calls, restore } = alertHarness();
+test('a single alert is diagnosed, sent and committed', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
   try {
     const results = [result('a', false, 'offline'), ...['b', 'c', 'd', 'e', 'f', 'g'].map(id => result(id, true))];
     await scheduler.dispatchAlerts(results, results.length);
   } finally {
-    restore();
+    harness.restore();
   }
-  assert.deepEqual(calls.single, [['a', false, true]]);
-  assert.deepEqual(calls.batch, []);
-  assert.deepEqual(calls.marked, [['a', 'offline']]);
+  assert.deepEqual(harness.calls.digest, [[['offline', 'a']]]);
+  assert.deepEqual(harness.calls.diagnosed, [['a']]);
+  assert.deepEqual(harness.calls.marked, [['a', 'offline']]);
 });
 
-test('several alerts in one cycle are merged into one message', async () => {
-  const scheduler = new SchedulerService();
-  const { calls, restore } = alertHarness();
+test('all alerts of a cycle, offline and recovered, go out as one message', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
   try {
     const failing = ['a', 'b', 'c', 'd', 'e'].map(id => result(id, false, 'offline'));
-    const healthy = ['f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'].map(id => result(id, true));
-    await scheduler.dispatchAlerts([...failing, ...healthy], failing.length + healthy.length);
+    const back = result('f', true, 'recovered');
+    const healthy = ['g', 'h', 'i', 'j', 'k', 'l', 'm'].map(id => result(id, true));
+    await scheduler.dispatchAlerts([...failing, back, ...healthy], failing.length + healthy.length + 1);
   } finally {
-    restore();
+    harness.restore();
   }
-  assert.deepEqual(calls.batch, [['offline', 5]]);
-  assert.deepEqual(calls.single, []);
-  assert.equal(calls.marked.length, 5);
+  assert.equal(harness.calls.digest.length, 1);
+  assert.equal(harness.calls.digest[0].length, 6);
+  assert.deepEqual(harness.calls.diagnosed, [['a', 'b', 'c', 'd', 'e']], 'only nodes that are down are diagnosed');
+  assert.equal(harness.calls.marked.length, 6);
 });
 
-test('when nearly every node fails at once only one incident message is sent and alerts stay pending', async () => {
-  const scheduler = new SchedulerService();
-  const { calls, restore } = alertHarness();
+test('a one-round failure of nearly every node (restart, network blip) sends nothing', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
+  try {
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+    await scheduler.dispatchAlerts(ids.map(id => result(id, false, 'offline')), ids.length);
+    await scheduler.dispatchAlerts(ids.map(id => result(id, true)), ids.length);
+  } finally {
+    harness.restore();
+  }
+  assert.deepEqual(harness.calls.incident, []);
+  assert.deepEqual(harness.calls.digest, []);
+});
+
+test('when nearly every node keeps failing only one incident message is sent and alerts stay pending', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
+  const { calls } = harness;
   try {
     const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
     const storm = ids.map((id, index) => result(id, index === 9, index < 9 ? 'offline' : null));
-    await scheduler.dispatchAlerts(storm, ids.length);
+    await scheduler.dispatchAlerts(storm, ids.length);          // first round: wait for confirmation
+    assert.deepEqual(calls.incident, []);
+    await scheduler.dispatchAlerts(storm, ids.length);          // confirmed: one message
     await scheduler.dispatchAlerts(storm, ids.length);          // still failing: no second message
     assert.deepEqual(calls.incident, [[9, 10, false]]);
-    assert.deepEqual(calls.single, []);
+    assert.deepEqual(calls.digest, []);
     assert.deepEqual(calls.marked, []);                         // nothing committed, so nothing is lost
 
     const recovered = ids.map((id, index) => result(id, index !== 0, index === 0 ? 'offline' : null));
     await scheduler.dispatchAlerts(recovered, ids.length);
     assert.deepEqual(calls.incident, [[9, 10, false], [1, 10, true]]);
-    assert.deepEqual(calls.single, [['a', false, true]]);       // the one node that really is down still alerts
+    assert.deepEqual(calls.digest, [[['offline', 'a']]]);      // the one node that really is down still alerts
   } finally {
-    restore();
+    harness.restore();
   }
+});
+
+test('recovery notices can be switched off: they are committed without a message', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
+  const monitoring = require('../src/utils/config').getConfig().monitoring;
+  monitoring.notifyRecovery = false;
+  try {
+    const results = [result('a', true, 'recovered'), ...['b', 'c', 'd', 'e', 'f'].map(id => result(id, true))];
+    await scheduler.dispatchAlerts(results, results.length);
+  } finally {
+    delete monitoring.notifyRecovery;
+    harness.restore();
+  }
+  assert.deepEqual(harness.calls.digest, []);
+  assert.deepEqual(harness.calls.marked, [['a', 'recovered']]);
 });
 
 function fakeProbes(probes) {
@@ -335,17 +376,18 @@ test('unlock checks skip offline nodes, add regional scripts per region and clas
 });
 
 test('alerts that no channel delivered stay pending and are retried', async () => {
-  const scheduler = new SchedulerService();
   const failing = alertHarness({ ok: false });
+  const scheduler = schedulerWith(failing);
   try {
     const results = [result('a', false, 'offline'), ...['b', 'c', 'd', 'e', 'f'].map(id => result(id, true))];
     await scheduler.dispatchAlerts(results, results.length);
-    assert.deepEqual(failing.calls.single, [['a', false, true]]);
+    assert.deepEqual(failing.calls.digest, [[['offline', 'a']]]);
     assert.deepEqual(failing.calls.marked, [], 'not committed when every channel failed');
   } finally {
     failing.restore();
   }
   const working = alertHarness({ ok: true });
+  scheduler.diagnose = working.diagnose;
   try {
     const results = [result('a', false, 'offline'), ...['b', 'c', 'd', 'e', 'f'].map(id => result(id, true))];
     await scheduler.dispatchAlerts(results, results.length);
@@ -355,19 +397,36 @@ test('alerts that no channel delivered stay pending and are retried', async () =
   }
 });
 
+test('without any enabled channel alerts stay pending and nothing is diagnosed', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
+  const restore = stub(notificationService, { hasEnabledChannel: () => false });
+  try {
+    await scheduler.dispatchAlerts([result('a', false, 'offline'), ...['b', 'c', 'd', 'e', 'f'].map(id => result(id, true))], 6);
+  } finally {
+    restore();
+    harness.restore();
+  }
+  assert.deepEqual(harness.calls.digest, []);
+  assert.deepEqual(harness.calls.diagnosed, []);
+  assert.deepEqual(harness.calls.marked, []);
+});
+
 test('an undelivered incident notice is retried and does not leave alerts suppressed for good', async () => {
-  const scheduler = new SchedulerService();
   const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
   const storm = ids.map(id => result(id, false, 'offline'));
   const failing = alertHarness({ ok: false });
+  const scheduler = schedulerWith(failing);
   try {
     await scheduler.dispatchAlerts(storm, ids.length);
     await scheduler.dispatchAlerts(storm, ids.length);
-    assert.equal(failing.calls.incident.length, 2, 'retried on the next cycle');
+    await scheduler.dispatchAlerts(storm, ids.length);
+    assert.equal(failing.calls.incident.length, 2, 'sent once confirmed, retried on the next cycle');
   } finally {
     failing.restore();
   }
   const working = alertHarness({ ok: true });
+  scheduler.diagnose = working.diagnose;
   try {
     await scheduler.dispatchAlerts(storm, ids.length);
     await scheduler.dispatchAlerts(storm, ids.length);
@@ -381,16 +440,54 @@ test('an undelivered incident notice is retried and does not leave alerts suppre
 });
 
 test('skipped probes do not inflate the failure ratio into an incident', async () => {
-  const scheduler = new SchedulerService();
-  const { calls, restore } = alertHarness();
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
   try {
     // 10 nodes, but only 1 result came back (the rest were skipped) and it is a failure.
     await scheduler.dispatchAlerts([result('a', false, 'offline')], 10);
   } finally {
+    harness.restore();
+  }
+  assert.deepEqual(harness.calls.incident, []);
+  assert.deepEqual(harness.calls.digest, [[['offline', 'a']]]);
+});
+
+test('a node that fails on several probes in one round is one alert listing every probe', async () => {
+  const probes = fakeProbes([
+    { id: 'local', name: '本机', type: 'local', enabled: true, online: true },
+    { id: 'm-1', name: '家里', type: 'reverse', enabled: true, online: true }
+  ]);
+  let down = false;
+  const run = async (backendId, nodes, { onResult }) => {
+    nodes.forEach(node => onResult(node.id, down && node.id === 'b' ? { http: 0, rtt: 0 } : { http: 150, rtt: 40 }));
+    return { version: 'x', results: new Map() };
+  };
+  const digests = [];
+  const restore = stub(notificationService, {
+    hasEnabledChannel: () => true,
+    sendAlertDigest: async items => { digests.push(items); return [{ service: 'telegram', success: true }]; }
+  });
+  const scheduler = new SchedulerService({ probes, run, diagnose: async nodes => new Map(nodes.map(node => [node.id, { kind: 'refused', summary: 'refused' }])) });
+  scheduler.nodes = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ ...sample(id), proxy }));
+  probes.syncNodes(scheduler.nodes);
+  try {
+    await scheduler.runHealthCheck();
+    down = true;
+    await scheduler.runHealthCheck();
+    assert.equal(digests.length, 0, 'one failure is not an outage yet');
+    await scheduler.runHealthCheck();
+    await scheduler.runHealthCheck();
+  } finally {
     restore();
   }
-  assert.deepEqual(calls.incident, []);
-  assert.deepEqual(calls.single, [['a', false, true]]);
+  assert.equal(digests.length, 1, 'one message for both probes, and no repeat while it stays down');
+  assert.equal(digests[0].length, 1);
+  const [item] = digests[0];
+  assert.equal(item.kind, 'offline');
+  assert.equal(item.node.id, 'b');
+  assert.equal(item.diagnosis.kind, 'refused');
+  assert.deepEqual(item.others.map(other => [other.name, other.online]), [['本机', false], ['家里', false]]);
+  assert.equal(probes.monitorFor('local').getNodeStatus('b').diagnosis.kind, 'refused', 'the dashboard can show the cause too');
 });
 
 // --- unlock change tracking, scheduled unlock checks, event log ---------------------------------
@@ -498,4 +595,33 @@ test('the event log and unlock baselines survive a restart', () => {
   assert.equal(reloaded.baseline('local', 'n1').netflix.lostSince, 't1');
   assert.equal(reloaded.lastScheduledUnlockAt, '2026-10-11T00:00:00.000Z');
   assert.deepEqual(reloaded.list({ category: 'unlock' }), []);
+});
+
+test('runHealthCheck supports checking a subset of nodeIds and getStatus reads from the default probe monitor', async () => {
+  const probes = fakeProbes([
+    { id: 'remote-1', name: '远端', type: 'reverse', enabled: true, online: true }
+  ]);
+  const probedIds = [];
+  const run = async (backendId, nodes, { onResult }) => {
+    nodes.forEach(node => {
+      probedIds.push(node.id);
+      onResult(node.id, { http: 88, rtt: 32 });
+    });
+    return { version: 'x', results: new Map() };
+  };
+  const scheduler = new SchedulerService({ probes, run });
+  scheduler.dispatchAlerts = async () => {};
+  scheduler.nodes = ['n1', 'n2', 'n3'].map(id => ({ ...sample(id), proxy }));
+  probes.syncNodes(scheduler.nodes);
+
+  const job = await scheduler.runHealthCheck({ nodeIds: ['n2'] });
+  assert.equal(job.status, 'completed');
+  assert.equal(job.total, 1);
+  assert.equal(job.completed, 1);
+  assert.deepEqual(probedIds, ['n2']);
+
+  const status = scheduler.getStatus();
+  assert.equal(status.totalNodes, 3);
+  assert.equal(status.onlineNodes, 1);
+  assert.equal(status.pendingNodes, 2);
 });

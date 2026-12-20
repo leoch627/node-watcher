@@ -110,6 +110,46 @@ test('uptime is computed from hourly buckets and old buckets are pruned', () => 
   if (svc.saveTimer) clearTimeout(svc.saveTimer);
 });
 
+test('latency is kept in 30-minute buckets with loss, spread and a 7-day summary', () => {
+  const file = tmpHistory();
+  const svc = new MonitorService({ historyPath: file });
+  const n = node('lat');
+  const now = Date.UTC(2026, 11, 14, 12, 10, 0);
+  svc.recordHistory(n, true, now, 40);
+  svc.recordHistory(n, true, now - 60000, 60);
+  svc.recordHistory(n, false, now - 120000);
+  svc.recordHistory(n, true, now - 2 * HOUR, 100);
+  svc.recordHistory(n, true, now - 8 * 24 * HOUR, 999);
+
+  const week = svc.latencySeries('lat', 168, now);
+  assert.equal(week.count, 336);
+  assert.equal(week.step, 30 * 60000);
+  const last = week.series.at(-1);
+  assert.deepEqual([last.ok, last.total, last.avg, last.min, last.max, last.sd], [2, 3, 50, 40, 60, 10]);
+  assert.equal(week.series.at(-5).avg, 100);
+  assert.equal(week.series.at(-2), null);
+  // the 8-day-old sample is outside the window
+  assert.deepEqual(week.summary, { sent: 4, lost: 1, loss: 25, avg: 66.7, best: 40, worst: 100, sd: 24.9 });
+
+  svc.pruneHistory(now);
+  svc.flushSync();
+  const reloaded = new MonitorService({ historyPath: file });
+  assert.deepEqual(reloaded.latencySeries('lat', 168, now).summary, week.summary);
+  assert.equal(Object.keys(reloaded.nodeHistory.get('lat').latency).length, 2);
+  assert.equal(svc.latencySeries('missing', 24, now).summary.sent, 0);
+});
+
+test('probe results record the 1-RTT delay unless the HTTP delay is chosen', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('rtt');
+  svc.syncNodes([n]);
+  svc.applyProbeResult(n, { online: true, latency: 300, rtt: 120 }, { oneRtt: true });
+  svc.applyProbeResult(n, { online: true, latency: 200, rtt: 80 }, { oneRtt: false });
+  const slot = svc.latencySeries('rtt', 1).series.at(-1);
+  assert.deepEqual([slot.ok, slot.min, slot.max], [2, 120, 200]);
+  if (svc.saveTimer) clearTimeout(svc.saveTimer);
+});
+
 test('legacy per-check history is migrated to the compact format and backed up', () => {
   const file = tmpHistory();
   const now = Date.now();
@@ -167,4 +207,69 @@ test('an error-only media result keeps the last good result and marks it stale',
   assert.equal(media.services.youtube.stale, undefined);
   assert.equal(media.services.abema.stale, true);
   assert.equal(media.exit.ip, '1.1.1.1');
+});
+
+const MIN = 60000;
+// Feeds a sequence of up/down results one minute apart and returns the alert event of each.
+function play(svc, n, sequence, opts, start = Date.parse('2026-09-01T00:00:00Z')) {
+  return sequence.map((online, index) => {
+    const now = start + index * MIN;
+    const status = svc.updateNodeStatus(n, { online, responseTime: online ? 100 : null, rtt: online ? 30 : null, lastCheck: new Date(now).toISOString() }, { ...opts, now });
+    if (status.alertEvent) svc.markAlertSent(n.id, status.alertEvent);
+    return status.alertEvent;
+  });
+}
+
+test('recovery waits for consecutive successes; dropping again in between keeps the node reported as down', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('r');
+  svc.syncNodes([n]);
+  const events = play(svc, n, [true, false, false, true, false, false, true, true], { failureThreshold: 2, recoveryThreshold: 2 });
+  assert.deepEqual(events, [null, null, 'offline', null, null, null, null, 'recovered']);
+});
+
+test('an outage remembers when it started and the last latency before it', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('o');
+  svc.syncNodes([n]);
+  play(svc, n, [true, false, false, false], { failureThreshold: 2 });
+  const status = svc.getNodeStatus('o');
+  assert.equal(status.outageStart, '2026-09-01T00:01:00.000Z');
+  assert.equal(status.downSince, '2026-09-01T00:01:00.000Z');
+  assert.equal(status.lastResponseTime, 100);
+  assert.equal(status.lastRtt, 30);
+  assert.equal(status.lastOnlineAt, '2026-09-01T00:00:00.000Z');
+});
+
+test('a flapping node is reported once, then muted until it has been stable for the window', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('flaky');
+  svc.syncNodes([n]);
+  const opts = { failureThreshold: 2, recoveryThreshold: 1, flap: { enabled: true, count: 3, windowMs: 10 * MIN } };
+  const flaps = [true, false, false, true, false, false, true, false, false, true, false, false, true];
+  const events = play(svc, n, [...flaps, ...Array(10).fill(true)], opts);
+  const sent = events.filter(Boolean);
+  // 1st and 2nd outage alert normally; the 3rd turns into one flapping notice; the 4th outage is
+  // silent; ten quiet minutes later one "stable" message closes it.
+  assert.deepEqual(sent, ['offline', 'recovered', 'offline', 'recovered', 'flapping', 'stable']);
+  const status = svc.getNodeStatus('flaky');
+  assert.equal(status.flapping, false);
+  assert.equal(status.offlineAlertSent, false);
+});
+
+test('a flapping node that settles offline is reported as down, and its return is reported later', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('dying');
+  svc.syncNodes([n]);
+  const opts = { failureThreshold: 1, recoveryThreshold: 1, flap: { enabled: true, count: 2, windowMs: 5 * MIN } };
+  const events = play(svc, n, [true, false, true, false, ...Array(6).fill(false), true], opts);
+  assert.deepEqual(events.filter(Boolean), ['offline', 'recovered', 'flapping', 'stable', 'recovered']);
+});
+
+test('without flap detection a flapping node alerts every time', () => {
+  const svc = new MonitorService({ historyPath: tmpHistory() });
+  const n = node('noflap');
+  svc.syncNodes([n]);
+  const events = play(svc, n, [true, false, true, false, true, false, true], { failureThreshold: 1 });
+  assert.deepEqual(events.filter(Boolean), ['offline', 'recovered', 'offline', 'recovered', 'offline', 'recovered']);
 });

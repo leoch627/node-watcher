@@ -49,6 +49,9 @@ const INTEGER_FIELDS = [
   ['timeoutSeconds', 1, 10, 'Timeout'],
   ['retryAttempts', 0, 3, 'Retry attempts'],
   ['failureThreshold', 1, 10, 'Failure threshold'],
+  ['recoveryThreshold', 1, 10, 'Recovery threshold'],
+  ['flapCount', 2, 10, 'Flap count'],
+  ['flapWindowMinutes', 10, 1440, 'Flap window'],
   ['subscriptionRefreshMinutes', 1, 1440, 'Subscription refresh interval']
 ];
 
@@ -91,11 +94,12 @@ router.put('/monitoring', (req, res) => {
       updates.unifiedDelay = body.unifiedDelay;
     }
 
-    if (body.pruneRemovedNodes !== undefined) {
-      if (typeof body.pruneRemovedNodes !== 'boolean') {
-        return res.status(400).json({ success: false, error: 'pruneRemovedNodes must be a boolean' });
+    for (const key of ['pruneRemovedNodes', 'notifyRecovery', 'flapDetection']) {
+      if (body[key] === undefined) continue;
+      if (typeof body[key] !== 'boolean') {
+        return res.status(400).json({ success: false, error: `${key} must be a boolean` });
       }
-      updates.pruneRemovedNodes = body.pruneRemovedNodes;
+      updates[key] = body[key];
     }
 
     const cfg = config.getConfig();
