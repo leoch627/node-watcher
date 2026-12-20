@@ -298,4 +298,4 @@ function render(job, options = {}) {
   return renderSpeed(job, options);
 }
 
-module.exports = { render, renderSpeed, renderTopology, renderUnlock, buildTopology, formatSpeed, maskIp };
+module.exports = { render, buildTopology, formatSpeed, maskIp };
