@@ -508,7 +508,7 @@ class SchedulerService {
         return [];
       }
       logger.warn(`${failing}/${totalNodes} nodes failed for ${streak.rounds} cycles${probeName ? ` on probe ${probeName}` : ''}; suppressing per-node alerts`);
-      const blocked = results.filter(item => item.online === false && this.blockedVerdict(item.node.id)).length;
+      const blocked = results.filter(item => item.online === false && this.blockedVerdict(item.node.id, { confirmed: false })).length;
       const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes, since: streak.since, blocked }, false, probeName);
       if (delivered(outcome)) this.incidents.set(key, { since: streak.since });
       return [];
@@ -612,15 +612,14 @@ class SchedulerService {
       const verdict = this.blockedVerdict(item.node.id);
       if (!verdict) continue;
       item.blocked = verdict;
-      if (item.status.online !== false) continue;
-      item.diagnosis = verdict;
-      for (const monitor of item.monitors) monitor.setDiagnosis?.(item.node.id, verdict);
+      // Not stored with the node: the dashboard works it out live, so it cannot go stale there.
+      if (item.status.online === false) item.diagnosis = verdict;
     }
   }
 
-  blockedVerdict(nodeId) {
+  blockedVerdict(nodeId, options = {}) {
     const minutes = Math.max(1, Number(config.getConfig().monitoring?.checkIntervalMinutes || 5));
-    return blockedVerdict(nodeId, this.registry, { maxAgeMs: Math.max(15, 3 * minutes) * 60000 });
+    return blockedVerdict(nodeId, this.registry, { maxAgeMs: Math.max(15, 3 * minutes) * 60000, ...options });
   }
 
   // --- unlock checks (miaospeed-scripts) -----------------------------------------------------

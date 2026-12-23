@@ -62,6 +62,7 @@ test('undelivered notices are retried until one gets out', async () => {
 test('real requests: status, keyword, redirects and refused connections', async () => {
   const server = http.createServer((req, res) => {
     if (req.url === '/moved') { res.writeHead(302, { Location: '/ok' }); return res.end(); }
+    if (req.url === '/big') return res.end('x'.repeat(3 * 1024 * 1024));
     res.writeHead(req.url === '/ok' ? 200 : 503);
     res.end('{"ok":true}');
   });
@@ -73,6 +74,7 @@ test('real requests: status, keyword, redirects and refused connections', async 
     assert.equal((await probe(`${base}/ok`)).online, true);
     assert.equal((await probe(`${base}/moved`, '"ok":true')).online, true);
     assert.equal((await probe(`${base}/bad`)).error, '返回 HTTP 503');
+    assert.equal((await probe(`${base}/big`)).online, true);
     assert.match((await probe(`${base}/ok`, 'missing')).error, /页面里没有/);
   } finally {
     await new Promise(resolve => server.close(resolve));

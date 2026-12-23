@@ -529,7 +529,7 @@ test('a node only the probes in China cannot reach is reported as probably block
   assert.equal(digests[0][0].blocked.kind, 'blocked');
   assert.equal(digests[0][0].diagnosis.kind, 'blocked', 'replaces the misleading entry diagnosis of the master');
   assert.match(digests[0][0].diagnosis.detail, /北京联通、北京教育网.*香港/);
-  assert.equal(probes.monitorFor('m-1').getNodeStatus('b').diagnosis.kind, 'blocked');
+  assert.equal(probes.monitorFor('m-1').getNodeStatus('b').diagnosis.kind, 'proxy', 'the verdict is live, not stored');
   assert.equal(scheduler.blockedVerdict('a'), null);
 });
 
@@ -554,6 +554,27 @@ test('a node is not called blocked when it is down everywhere, when China still 
   reference.lastCheck = new Date().toISOString();
   stale.list[0].region = null;
   assert.equal(stale.scheduler.blockedVerdict('b'), null, 'probes without a location are ignored');
+});
+
+test('only results from during the outage decide whether a node is blocked', async () => {
+  const { down, scheduler, probes, restore } = regionHarness();
+  try {
+    await scheduler.runHealthCheck();
+    down.add('m-1').add('m-2');
+    await scheduler.runHealthCheck();
+    await scheduler.runHealthCheck();
+  } finally { restore(); }
+  const at = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+  const status = id => probes.monitorFor(id).getNodeStatus('b');
+  Object.assign(status('m-1'), { downSince: at(5) });
+  // The other probe in China dropped out before the outage and still shows its last good result.
+  Object.assign(status('m-2'), { online: true, confirmedDown: false, downSince: null, lastCheck: at(10) });
+  assert.equal(scheduler.blockedVerdict('b')?.kind, 'blocked');
+  status('m-2').lastCheck = at(1);
+  assert.equal(scheduler.blockedVerdict('b'), null, 'it does reach the node now');
+  status('m-2').lastCheck = at(10);
+  status('local').lastCheck = at(10);
+  assert.equal(scheduler.blockedVerdict('b'), null, 'overseas has not tested it since it went down');
 });
 
 test('when a probe in China loses every node the incident says how many still work overseas', async () => {

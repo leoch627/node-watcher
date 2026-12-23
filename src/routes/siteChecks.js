@@ -9,8 +9,10 @@ router.get('/', (req, res) => {
 
 router.post('/', (req, res) => {
   try {
-    res.status(201).json({ success: true, site: siteMonitor.create(req.body) });
-    siteMonitor.checkAll().catch(() => {});
+    const site = siteMonitor.create(req.body);
+    res.status(201).json({ success: true, site });
+    // Only the new one: an extra round would shorten the time to an alert for the others.
+    siteMonitor.check(site).catch(() => {});
   } catch (error) {
     res.status(400).json({ success: false, error: error.message });
   }

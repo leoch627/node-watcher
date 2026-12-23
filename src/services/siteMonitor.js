@@ -108,7 +108,7 @@ class SiteMonitor {
     this.timer = null;
   }
 
-  // One round at a time: a manual check joins the round that is already running.
+  // One round at a time: a slow round is not overtaken by the next one.
   checkAll() {
     if (!this.running) {
       this.running = Promise.all(this.records().filter(site => site.enabled).map(site => this.check(site)))
@@ -132,6 +132,10 @@ class SiteMonitor {
       }
       return { online: true, ms, error: null };
     } catch (error) {
+      // Answering with a large page is still answering; only the keyword cannot be looked up.
+      if (/maxContentLength/.test(error.message)) {
+        return site.keyword ? { online: false, ms: null, error: '页面超过 2 MB，无法查找指定文字' } : { online: true, ms: Date.now() - started, error: null };
+      }
       const code = error.code === 'ERR_CANCELED' ? 'ECONNABORTED' : error.code;
       return { online: false, ms: null, error: REASONS[code] || error.message };
     }
