@@ -291,3 +291,20 @@ test('the engine counts as ready while the local miaospeed is switched off or no
   local.ready = false;
   assert.equal(manager.engineReady(), true);            // MIAOSPEED_LOCAL=false
 });
+
+test('backends keep a location for the blocked-node verdict, and the default probe is one in China', () => {
+  const { ProbeRegistry } = require('../src/services/probes');
+  const cfg = {};
+  const store = { getConfig: () => cfg, saveConfig: () => true };
+  const manager = new BackendManager({ store, local: { enabled: true, ready: true, status: () => ({ ready: true, version: 'x', error: null }) } });
+  const record = manager.create({ name: '北京联通', type: 'reverse', region: 'cn' });
+  assert.deepEqual(manager.list().map(item => item.region), [null, 'cn']);
+  manager.update('local', { region: 'overseas' });
+  manager.update(record.id, { region: 'mars' });
+  assert.deepEqual(manager.list().map(item => item.region), ['overseas', null]);
+  const items = [{ id: 'local', enabled: true, online: true, region: 'overseas' }, { id: 'm-1', enabled: true, online: true, region: 'cn' }];
+  const defaultProbe = ProbeRegistry.prototype.defaultProbeId;
+  assert.equal(defaultProbe.call({ list: () => items }), 'm-1');
+  items[1].online = false;
+  assert.equal(defaultProbe.call({ list: () => items }), 'local');
+});

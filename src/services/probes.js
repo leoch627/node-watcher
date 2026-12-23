@@ -28,7 +28,9 @@ class ProbeRegistry {
 
   defaultProbeId() {
     const items = this.list().filter(item => item.enabled && item.monitor !== false);
-    return (items.find(item => item.online) || items[0])?.id || LOCAL_ID;
+    const online = items.filter(item => item.online);
+    // Users are in China, so a probe marked as such stands for them; an overseas one is the reference.
+    return (online.find(item => item.region === 'cn') || online[0] || items[0])?.id || LOCAL_ID;
   }
 
   historyPathFor(id) {
@@ -100,3 +102,4 @@ class ProbeRegistry {
 
 const registry = new ProbeRegistry();
 module.exports = registry;
+module.exports.ProbeRegistry = ProbeRegistry;

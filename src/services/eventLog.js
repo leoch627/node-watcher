@@ -6,7 +6,7 @@ const { writeFileAtomic } = require('../utils/atomicWrite');
 
 const MAX_EVENTS = 2000;
 const SAVE_DEBOUNCE_MS = 2000;
-const CATEGORIES = ['unlock', 'node', 'subscription', 'probe'];
+const CATEGORIES = ['unlock', 'node', 'subscription', 'probe', 'site'];
 
 // Event log shown on the "日志" page, plus the unlock baselines that unlock changes are detected
 // against (the last definite result per probe / node / service). Both survive restarts in one file.

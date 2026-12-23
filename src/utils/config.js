@@ -106,6 +106,8 @@ class ConfigManager {
       imports: [],
       excludeNodes: [],
       manualNodes: [],
+      // Websites checked every minute from this machine: { id, name, url, keyword, enabled }.
+      siteChecks: [],
       notifications: {
         bark: {
           enabled: process.env.BARK_ENABLED === 'true',

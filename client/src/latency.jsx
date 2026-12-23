@@ -248,7 +248,7 @@ function NodeDetail({ status, probeId, range, smooth, alpha, oneRtt }) {
     return () => { active = false; clearInterval(timer); };
   }, [status.node.id, probeId, range]);
   const node = status.node;
-  const diagnosis = status.online === false ? [status.diagnosis?.summary || status.error, status.diagnosis?.detail].filter(Boolean).join(' · ') : '';
+  const diagnosis = status.blocked ? [status.blocked.summary, status.blocked.detail].join(' · ') : status.online === false ? [status.diagnosis?.summary || status.error, status.diagnosis?.detail].filter(Boolean).join(' · ') : '';
   return <div className="grid gap-3 px-4 py-4 sm:px-6">
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted-foreground">
       <span className="font-mono">{node.server}:{node.port}</span>
@@ -268,11 +268,12 @@ function NodeDetail({ status, probeId, range, smooth, alpha, oneRtt }) {
 function statusTip(status) {
   if (status.node.retired) return '订阅更新后已不包含这个节点，不再检测；显示的是最后一次结果。';
   if (status.online == null) return '待检测';
+  if (status.blocked && status.online) return `在线\n${status.blocked.summary}`;
   if (status.online) return `在线${status.flapping ? '\n频繁掉线，已暂停该节点的告警' : ''}`;
   return [
     '离线',
-    status.diagnosis?.summary || status.error,
-    status.diagnosis?.detail,
+    status.blocked?.summary || status.diagnosis?.summary || status.error,
+    status.blocked?.detail || status.diagnosis?.detail,
     status.outageStart || status.downSince ? `${formatTime(status.outageStart || status.downSince)} 起离线` : '',
     status.consecutiveFailures > 1 ? `连续失败 ${status.consecutiveFailures} 次` : ''
   ].filter(Boolean).join('\n');
@@ -454,6 +455,7 @@ export function LatencyPage({
                     <StatusDot status={status} />
                     <span className="truncate font-medium" title={status.node.name}>{status.node.name}</span>
                     {status.flapping && <Badge variant="warning" className="h-5 px-1.5">抖动</Badge>}
+                    {status.blocked && <Badge variant="danger" className="h-5 shrink-0 px-1.5">疑似被墙</Badge>}
                   </div>
                   <div className="mt-0.5 truncate pl-[30px] text-[11px] text-muted-foreground">
                     <span className={`sm:hidden ${status.online === false && !retired ? 'text-red-700' : latencyTone(values.last)}`}>{status.online === false && !retired ? '超时' : values.last != null ? `${fmtMs(values.last)} ms` : ''}</span>

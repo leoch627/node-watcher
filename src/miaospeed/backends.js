@@ -26,6 +26,11 @@ const NONCE_TTL_MS = 15 * 60 * 1000;
 const REVERSE_POOL = 3;
 const FORWARD_CHECK_MS = 120000;
 
+// Where a backend sits, for telling a blocked node from a dead one: 'cn' (behind the GFW), 'overseas', or
+// unset (takes no part in that verdict).
+const REGIONS = ['cn', 'overseas'];
+const cleanRegion = value => (REGIONS.includes(value) ? value : null);
+
 const cleanName = value => String(value || '').trim().slice(0, 40);
 
 class BackendManager extends EventEmitter {
@@ -79,11 +84,12 @@ class BackendManager extends EventEmitter {
     throw new Error('Could not save configuration');
   }
 
-  create({ name, type, url, token, buildToken, fingerprint, ca, clientCert, clientKey, servername, monitor } = {}) {
+  create({ name, type, url, token, buildToken, fingerprint, ca, clientCert, clientKey, servername, monitor, region } = {}) {
     const clean = cleanName(name);
     if (!clean) throw new Error('Backend name is required');
     if (!['forward', 'reverse'].includes(type)) throw new Error('Backend type must be forward or reverse');
-    const record = { id: `m-${crypto.randomBytes(4).toString('hex')}`, name: clean, type, enabled: true, monitor: monitor !== false, createdAt: new Date().toISOString() };
+    const record = { id: `m-${crypto.randomBytes(4).toString('hex')}`, name: clean, type, enabled: true, monitor: monitor !== false, createdAt: new Date().toISOString(),
+      ...(cleanRegion(region) ? { region } : {}) };
     if (type === 'forward') {
       Object.assign(record, this.validateForward({ url, token, buildToken, fingerprint, ca, clientCert, clientKey, servername }));
     } else {
@@ -125,6 +131,7 @@ class BackendManager extends EventEmitter {
       if (typeof patch.name === 'string' && cleanName(patch.name)) record.name = cleanName(patch.name);
       if (typeof patch.enabled === 'boolean') record.enabled = patch.enabled;
       if (typeof patch.monitor === 'boolean') record.monitor = patch.monitor;
+      if (patch.region !== undefined) record.region = cleanRegion(patch.region);
       if (record.type === 'forward' && (patch.url || patch.token || tlsKeys.some(key => patch[key] !== undefined))) {
         const next = this.validateForward({
           url: patch.url || record.url, token: patch.token || record.token,
@@ -147,6 +154,7 @@ class BackendManager extends EventEmitter {
     this.commit(() => {
       if (typeof patch.enabled === 'boolean') settings.enabled = patch.enabled;
       if (typeof patch.monitor === 'boolean') settings.monitor = patch.monitor;
+      if (patch.region !== undefined) settings.region = cleanRegion(patch.region);
     }, () => { for (const key of Object.keys(settings)) delete settings[key]; Object.assign(settings, previous); });
     if (previous.enabled !== false && settings.enabled === false) {
       this.local.shutdown().catch(error => logger.warn(`Could not stop local miaospeed: ${error.message}`));
@@ -185,13 +193,13 @@ class BackendManager extends EventEmitter {
       const status = this.local.status();
       const settings = this.localSettings();
       const enabled = settings.enabled !== false;
-      items.push({ id: LOCAL_ID, name: this.localName, type: 'local', enabled, monitor: settings.monitor !== false,
+      items.push({ id: LOCAL_ID, name: this.localName, type: 'local', enabled, monitor: settings.monitor !== false, region: cleanRegion(settings.region),
         online: enabled ? status.ready : null, version: status.version, error: enabled ? status.error : null,
         busy: 0, sessions: status.ready ? 1 : 0 });
     }
     for (const record of this.records()) {
       const base = { id: record.id, name: record.name, type: record.type, enabled: record.enabled !== false,
-        monitor: record.monitor !== false, createdAt: record.createdAt };
+        monitor: record.monitor !== false, region: cleanRegion(record.region), createdAt: record.createdAt };
       if (record.type === 'forward') {
         const state = this.forwardState.get(record.id) || {};
         items.push({ ...base, url: record.url, pinned: Boolean(record.fingerprint), customCa: Boolean(record.ca),
