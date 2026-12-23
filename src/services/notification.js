@@ -103,7 +103,7 @@ function singleAlert(item, { oneRtt, flapWindowMinutes, now }) {
   if (item.kind === 'offline') {
     const context = contextLine(item, oneRtt, '离线前延迟 ');
     return {
-      online: false, icon: '🔴', title: `节点离线：${name}`,
+      online: false, icon: item.blocked ? '🧱' : '🔴', title: `${item.blocked ? '疑似被墙' : '节点离线'}：${name}`,
       message: [...header, ...offlineDetails(item, { now }), ...tail, ...(context ? [context] : [])].join('\n')
     };
   }
@@ -115,6 +115,7 @@ function singleAlert(item, { oneRtt, flapWindowMinutes, now }) {
       message: [
         ...(since ? [`${spaced('离线', duration(now - Date.parse(since)))}（${clock(since, now)} – ${clock(now, now)}）`] : []),
         ...(current ? [`当前延迟：${current}`] : []),
+        ...(item.blocked ? [`⚠️ ${item.blocked.summary}`] : []),
         ...header, ...tail
       ].join('\n')
     };
@@ -151,7 +152,8 @@ function nodeLine(item, text) {
 }
 
 function offlineSection(items, { oneRtt, now }) {
-  const lines = [`🔴 离线（${items.length}）`];
+  const blocked = items.filter(item => item.blocked).length;
+  const lines = [`🔴 离线（${items.length}${blocked ? `，其中 ${blocked} 个疑似被墙` : ''}）`];
   // Nodes behind the same entry host usually fail together: show the entry and its verdict once.
   const groups = new Map();
   for (const item of items) {
@@ -300,13 +302,28 @@ class NotificationService {
     return Promise.all(tasks);
   }
 
-  // Sent instead of per-node alerts when (almost) every node fails at once: that points at the
-  // probe's own network or its miaospeed, not at the nodes.
-  async sendIncidentNotification({ failing, total, since = null }, resolved = false, probeName = null) {
-    return this.dispatchAlert(this.getIncidentAlert({ failing, total, since }, resolved, probeName), 'incident');
+  // A watched website went down or came back (services/siteMonitor.js).
+  async sendSiteNotification(site, state, now = Date.now()) {
+    return this.dispatchAlert(this.getSiteAlert(site, state, now), `site ${site.name}`);
   }
 
-  getIncidentAlert({ failing, total, since = null }, resolved, probeName = null) {
+  getSiteAlert(site, state, now = Date.now()) {
+    const down = !state.recovered;
+    const title = `${down ? '网站打不开' : '网站已恢复'}：${site.name}`;
+    const lasted = duration(now - Date.parse(state.since));
+    const message = down
+      ? [`地址：${site.url}`, `${clock(state.since, now)} 起，已 ${lasted}，连续 ${state.failures} 次检查失败`, `原因：${state.error}`]
+      : [`地址：${site.url}`, `${spaced('中断', lasted)}（${clock(state.since, now)} – ${clock(now, now)}）`];
+    return { online: !down, icon: down ? '🔴' : '🟢', title, subject: `[Node Watcher] ${title}`, message: message.join('\n') };
+  }
+
+  // Sent instead of per-node alerts when (almost) every node fails at once: that points at the
+  // probe's own network or its miaospeed, not at the nodes.
+  async sendIncidentNotification({ failing, total, since = null, blocked = 0 }, resolved = false, probeName = null) {
+    return this.dispatchAlert(this.getIncidentAlert({ failing, total, since, blocked }, resolved, probeName), 'incident');
+  }
+
+  getIncidentAlert({ failing, total, since = null, blocked = 0 }, resolved, probeName = null) {
     const where = probeName ? `探针 ${probeName}` : '监控主机';
     const title = `${resolved ? '检测已恢复正常' : '大量节点同时检测失败'}${probeName ? ` @ ${probeName}` : ''}`;
     const now = Date.now();
@@ -315,7 +332,8 @@ class NotificationService {
       ? `${where}的失败节点已降至 ${failing}/${total}${lasted}，逐节点告警恢复。`
       : [
         `${where}上 ${failing}/${total} 个节点连续两轮同时检测失败${since ? `，${clock(since, now)} 起` : ''}。`,
-        `更可能是${where}${probeName ? ' 的' : ''}网络、DNS 或 miaospeed 异常，而不是这些节点本身故障；已暂停该处的逐节点告警，恢复后会通知。`
+        `更可能是${where}${probeName ? ' 的' : ''}网络、DNS 或 miaospeed 异常，而不是这些节点本身故障；已暂停该处的逐节点告警，恢复后会通知。`,
+        ...(blocked ? [`⚠️ 其中 ${blocked} 个从海外探针能正常连接：如果${probeName || '该探针'}自身网络正常，就是这些节点被墙了。`] : [])
       ].join('\n');
     return { online: resolved, icon: resolved ? '🟢' : '🔴', title, subject: `[Node Watcher] ${title}`, message };
   }

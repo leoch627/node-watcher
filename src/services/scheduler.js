@@ -13,6 +13,7 @@ const { runForNodes } = require('../miaospeed/tasks');
 const { MATRIX } = require('../miaospeed/protocol');
 const logger = require('../utils/logger');
 const { diagnoseNodes } = require('./diagnose');
+const { blockedVerdict } = require('./blocked');
 
 const INCIDENT_MIN_NODES = 5;
 const INCIDENT_FAIL_RATIO = 0.8;
@@ -507,7 +508,8 @@ class SchedulerService {
         return [];
       }
       logger.warn(`${failing}/${totalNodes} nodes failed for ${streak.rounds} cycles${probeName ? ` on probe ${probeName}` : ''}; suppressing per-node alerts`);
-      const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes, since: streak.since }, false, probeName);
+      const blocked = results.filter(item => item.online === false && this.blockedVerdict(item.node.id, { confirmed: false })).length;
+      const outcome = await notificationService.sendIncidentNotification({ failing, total: totalNodes, since: streak.since, blocked }, false, probeName);
       if (delivered(outcome)) this.incidents.set(key, { since: streak.since });
       return [];
     }
@@ -534,6 +536,7 @@ class SchedulerService {
     if (!pending.length || !notificationService.hasEnabledChannel()) return;
     const items = this.alertItems(pending, settings);
     await this.attachDiagnoses(items);
+    this.attachBlocked(items);
     const outcome = await notificationService.sendAlertDigest(items, { oneRtt: settings.oneRtt, flapWindowMinutes: settings.flapWindowMinutes });
     if (!delivered(outcome)) return;
     for (const event of pending) event.monitor.markAlertSent(event.node.id, event.kind);
@@ -600,6 +603,23 @@ class SchedulerService {
       item.diagnosis = results.get(item.node.id) || null;
       if (item.diagnosis) for (const monitor of item.monitors) monitor.setDiagnosis?.(item.node.id, item.diagnosis);
     }
+  }
+
+  // The entry diagnosis runs on the master. When the master is overseas it reaches a blocked node just
+  // fine and would blame the proxy, so the comparison between regions takes precedence.
+  attachBlocked(items) {
+    for (const item of items) {
+      const verdict = this.blockedVerdict(item.node.id);
+      if (!verdict) continue;
+      item.blocked = verdict;
+      // Not stored with the node: the dashboard works it out live, so it cannot go stale there.
+      if (item.status.online === false) item.diagnosis = verdict;
+    }
+  }
+
+  blockedVerdict(nodeId, options = {}) {
+    const minutes = Math.max(1, Number(config.getConfig().monitoring?.checkIntervalMinutes || 5));
+    return blockedVerdict(nodeId, this.registry, { maxAgeMs: Math.max(15, 3 * minutes) * 60000, ...options });
   }
 
   // --- unlock checks (miaospeed-scripts) -----------------------------------------------------

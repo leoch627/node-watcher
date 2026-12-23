@@ -220,12 +220,13 @@ function BackendsSection({ notify }) {
   };
   return <section className="rounded-lg border bg-card p-6 shadow-sm">
     <div className="mb-2 flex items-center gap-2"><Cable className="size-4" /><h2 className="text-base font-semibold">miaospeed 后端</h2></div>
-    <p className="mb-5 text-sm text-muted-foreground">深度测试在这些后端上运行。正向：填写已有 miaospeed 的地址和 token（例如给 Koipy 用的后端），可配置 mTLS；反向：在 NAT 后的机器上运行 miaospeed，主动连接主控 {data.reverseBase && <span className="font-mono text-xs">{data.reverseBase}</span>}。「启用」关闭后该后端不再被使用；「巡检」只控制是否参与定时巡检。</p>
-    <div className="overflow-x-auto rounded-lg border bg-card shadow-sm"><table className="w-full min-w-[760px] text-sm">
-      <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-2.5 font-medium">名称</th><th className="px-4 py-2.5 font-medium">类型</th><th className="px-4 py-2.5 font-medium">状态</th><th className="px-4 py-2.5 font-medium">版本 / 地址</th><th className="px-4 py-2.5 font-medium">启用</th><th className="px-4 py-2.5 font-medium">巡检</th><th className="px-4 py-2.5 text-right font-medium">操作</th></tr></thead>
-      <tbody>{data.backends.length === 0 && <EmptyRow columns={7}>没有可用后端（本机 miaospeed 未安装）</EmptyRow>}{data.backends.map(backend => <tr key={backend.id} className="border-t">
+    <p className="mb-5 text-sm text-muted-foreground">深度测试在这些后端上运行。正向：填写已有 miaospeed 的地址和 token（例如给 Koipy 用的后端），可配置 mTLS；反向：在 NAT 后的机器上运行 miaospeed，主动连接主控 {data.reverseBase && <span className="font-mono text-xs">{data.reverseBase}</span>}。「启用」关闭后该后端不再被使用；「巡检」只控制是否参与定时巡检。「位置」用来判断节点是否被墙：国内后端都连不上、海外后端正常时，告警会写「疑似被墙」，两边至少各要一个。</p>
+    <div className="overflow-x-auto rounded-lg border bg-card shadow-sm"><table className="w-full min-w-[860px] text-sm">
+      <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-2.5 font-medium">名称</th><th className="px-4 py-2.5 font-medium">类型</th><th className="px-4 py-2.5 font-medium">位置</th><th className="px-4 py-2.5 font-medium">状态</th><th className="px-4 py-2.5 font-medium">版本 / 地址</th><th className="px-4 py-2.5 font-medium">启用</th><th className="px-4 py-2.5 font-medium">巡检</th><th className="px-4 py-2.5 text-right font-medium">操作</th></tr></thead>
+      <tbody>{data.backends.length === 0 && <EmptyRow columns={8}>没有可用后端（本机 miaospeed 未安装）</EmptyRow>}{data.backends.map(backend => <tr key={backend.id} className="border-t">
         <td className="px-4 py-3"><div className="font-medium">{backend.name}</div><div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{backend.id}</div></td>
         <td className="px-4 py-3"><div className="flex flex-wrap gap-1"><Badge variant="outline">{backendTypeLabels[backend.type]}</Badge>{backend.mtls && <Tooltip content="出示客户端证书（mTLS）"><span><Badge variant="outline">mTLS</Badge></span></Tooltip>}{(backend.pinned || backend.customCa) && <Tooltip content={backend.pinned ? '固定证书指纹' : '自定义 CA'}><span><Badge variant="outline">{backend.pinned ? '指纹' : 'CA'}</Badge></span></Tooltip>}</div></td>
+        <td className="px-4 py-3"><Select aria-label={`${backend.name} 的位置`} value={backend.region || ''} onChange={value => patch(backend, { region: value || null })}><option value="">未设置</option><option value="cn">国内</option><option value="overseas">海外</option></Select></td>
         <td className="whitespace-nowrap px-4 py-3"><BackendState backend={backend} />{backend.type === 'reverse' && !backend.online && backend.lastSeen && <div className="mt-1 text-[11px] text-muted-foreground">最后在线 {formatTime(backend.lastSeen)}</div>}</td>
         <td className="px-4 py-3 font-mono text-xs text-muted-foreground"><div>{backend.version || '-'}</div><div className="max-w-64 truncate">{backend.url || backend.remote || ''}</div></td>
         <td className="px-4 py-3"><Switch checked={backend.enabled} onCheckedChange={() => toggle(backend)} disabled={busy === backend.id} aria-label={`启用 ${backend.name}`} /></td>
@@ -243,6 +244,49 @@ function BackendsSection({ notify }) {
     <ForwardDialog open={Boolean(forward)} editing={forward?.editing || null} onClose={() => setForward(null)} onSaved={() => { setForward(null); load(); }} notify={notify} />
     <Dialog open={Boolean(connect)} onOpenChange={open => { if (!open) setConnect(null); }}>
       <DialogContent className="max-w-2xl"><DialogHeader><DialogTitle>部署后端：{connect?.backend?.name}</DialogTitle><DialogDescription>在目标机器上运行下面任一命令，miaospeed 连上主控后即可在深度测试中选择它。</DialogDescription></DialogHeader>{connect && <ConnectDetails info={connect} notify={notify} />}<DialogFooter><Button onClick={() => setConnect(null)}>完成</Button></DialogFooter></DialogContent>
+    </Dialog>
+  </section>;
+}
+
+// Websites the master checks every minute, e.g. a panel that cannot report its own outage.
+function SitesSection({ notify }) {
+  const [sites, setSites] = useState([]);
+  const [form, setForm] = useState(null); // { id?, name, url, keyword } while the dialog is open
+  const [busy, setBusy] = useState(false);
+  const load = async () => { try { setSites((await api('/api/site-checks')).sites); } catch (error) { notify(error.message, true); } };
+  useEffect(() => { load(); const timer = setInterval(load, 15000); return () => clearInterval(timer); }, []);
+  const act = async run => { setBusy(true); try { await run(); await load(); } catch (error) { notify(error.message, true); } finally { setBusy(false); } };
+  const save = event => {
+    event.preventDefault();
+    const { id, name, url, keyword } = form;
+    act(async () => {
+      await api(`/api/site-checks${id ? `/${id}` : ''}`, { method: id ? 'PATCH' : 'POST', body: JSON.stringify({ name, url, keyword }) });
+      setForm(null); notify('网站已保存');
+    });
+  };
+  const toggle = site => act(() => api(`/api/site-checks/${site.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !site.enabled }) }));
+  const remove = site => { if (confirm(`删除网站“${site.name}”？`)) act(() => api(`/api/site-checks/${site.id}`, { method: 'DELETE' })); };
+  return <section className="rounded-lg border bg-card p-6 shadow-sm">
+    <div className="mb-2 flex items-center gap-2"><Globe2 className="size-4" /><h2 className="text-base font-semibold">网站监控</h2></div>
+    <p className="mb-5 text-sm text-muted-foreground">主控每分钟打开一次这些网址，连续 3 次失败就通过下方「状态告警」的渠道通知，恢复后再通知一次。适合盯着自己挂了就发不出告警的面板；主控不要和被监控的网站放在同一台机器上。</p>
+    <div className="overflow-x-auto rounded-lg border bg-card shadow-sm"><table className="w-full min-w-[640px] text-sm">
+      <thead className="whitespace-nowrap bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-2.5 font-medium">网站</th><th className="px-4 py-2.5 font-medium">状态</th><th className="px-4 py-2.5 font-medium">上次检查</th><th className="px-4 py-2.5 font-medium">启用</th><th className="px-4 py-2.5 text-right font-medium">操作</th></tr></thead>
+      <tbody>{sites.length === 0 && <EmptyRow columns={5}>尚未添加网站</EmptyRow>}{sites.map(site => <tr key={site.id} className="border-t">
+        <td className="px-4 py-3"><div className="font-medium">{site.name}</div><div className="mt-0.5 max-w-72 truncate text-xs text-muted-foreground" title={site.url}>{site.url}</div></td>
+        <td className="px-4 py-3">{!site.enabled ? <Badge variant="outline">已停用</Badge> : site.online == null ? <Badge variant="outline">检测中</Badge> : site.online ? <Badge variant="success">正常 {site.ms} ms</Badge> : <><Badge variant="danger">打不开</Badge><div className="mt-1 text-xs text-red-700">{site.error}</div></>}</td>
+        <td className="whitespace-nowrap px-4 py-3 tabular-nums text-muted-foreground">{formatTime(site.lastCheck)}</td>
+        <td className="px-4 py-3"><Switch checked={site.enabled} onCheckedChange={() => toggle(site)} disabled={busy} aria-label={`启用 ${site.name}`} /></td>
+        <td className="px-3 py-3"><div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={() => setForm({ id: site.id, name: site.name, url: site.url, keyword: site.keyword || '' })} disabled={busy}><Pencil />编辑</Button><Button size="sm" variant="ghost" className="text-red-700 hover:text-red-800" onClick={() => remove(site)} disabled={busy}><Trash2 />删除</Button></div></td>
+      </tr>)}</tbody>
+    </table></div>
+    <Button className="mt-4" variant="outline" onClick={() => setForm({ name: '', url: '', keyword: '' })}><Plus />添加网站</Button>
+    <Dialog open={Boolean(form)} onOpenChange={open => { if (!open) setForm(null); }}>
+      <DialogContent>{form && <form onSubmit={save} className="grid gap-4"><DialogHeader><DialogTitle>{form.id ? '编辑网站' : '添加网站'}</DialogTitle><DialogDescription>返回 HTTP 2xx 才算正常。请填不用登录就能打开的地址。</DialogDescription></DialogHeader>
+        <label className="grid gap-2 text-sm font-medium">地址<Input type="url" value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} placeholder="https://example.com/healthz" required /></label>
+        <label className="grid gap-2 text-sm font-medium">名称（可不填）<Input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} maxLength={40} /></label>
+        <label className="grid gap-2 text-sm font-medium">页面必须包含的文字（可不填）<Input value={form.keyword} onChange={e => setForm({ ...form, keyword: e.target.value })} maxLength={200} /></label>
+        <DialogFooter><Button type="button" variant="outline" onClick={() => setForm(null)}>取消</Button><Button disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <Check />}保存</Button></DialogFooter>
+      </form>}</DialogContent>
     </Dialog>
   </section>;
 }
@@ -282,7 +326,7 @@ function UnlockSection({ notify, onSaved }) {
   </section>;
 }
 
-const logCategories = { unlock: '解锁', node: '节点', subscription: '订阅', probe: '后端' };
+const logCategories = { unlock: '解锁', node: '节点', subscription: '订阅', probe: '后端', site: '网站' };
 const logLevels = { info: 'bg-zinc-400', warning: 'bg-amber-500', error: 'bg-red-500' };
 
 function LogsView({ notify }) {
@@ -665,6 +709,7 @@ function SettingsView({ config, notifications, onSaved, notify }) {
     </form>
 
     <BackendsSection notify={notify} />
+    <SitesSection notify={notify} />
     <UnlockSection notify={notify} onSaved={onSaved} />
 
     <section className="rounded-lg border bg-card px-6 pt-6 shadow-sm">

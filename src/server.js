@@ -24,6 +24,8 @@ const backendsRouter = require('./routes/backends');
 const deepTestsRouter = require('./routes/deepTests');
 const unlockRouter = require('./routes/unlock');
 const eventsRouter = require('./routes/events');
+const siteChecksRouter = require('./routes/siteChecks');
+const siteMonitor = require('./services/siteMonitor');
 const eventLog = require('./services/eventLog');
 const miaospeedBackends = require('./miaospeed/backends');
 const { httpsConfigFromEnv, createHttpsListener, acmeChallenge, httpsRedirect } = require('./utils/https');
@@ -100,6 +102,7 @@ app.use('/api/backends', backendsRouter);
 app.use('/api/deep-tests', deepTestsRouter);
 app.use('/api/unlock', unlockRouter);
 app.use('/api/events', eventsRouter);
+app.use('/api/site-checks', siteChecksRouter);
 
 // Serve frontend for all other routes
 app.get('*', (req, res) => {
@@ -138,6 +141,9 @@ const httpServer = app.listen(PORT, async () => {
     logger.warn(`Could not clean up files of earlier versions: ${error.message}`);
   }
 
+  // Independent of the node checks, so it also works while no miaospeed backend is available.
+  siteMonitor.start();
+
   // miaospeed backends: the local engine plus configured forward / reverse backends. The first
   // health check runs right after, so wait for the local engine to come up.
   await miaospeedBackends.start();
@@ -168,6 +174,7 @@ async function shutdown(reason, exitCode = 0) {
   logger.info(`${reason} received, shutting down gracefully`);
   try {
     schedulerService.stopMonitoring();
+    siteMonitor.stop();
     registry.flushAll();
     eventLog.flushSync();
     // Not awaited: open connections (reverse links) end with miaospeedBackends.stop() or the exit.

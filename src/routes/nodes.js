@@ -15,7 +15,10 @@ function probeFrom(req) {
 
 function withProbes(statuses) {
   if (registry.list().length < 2) return statuses;
-  return statuses.map(status => ({ ...status, probes: registry.nodeAcrossProbes(status.node.id) }));
+  return statuses.map(status => ({
+    ...status, probes: registry.nodeAcrossProbes(status.node.id),
+    blocked: status.node.retired ? null : schedulerService.blockedVerdict(status.node.id)
+  }));
 }
 
 // Counts leave out nodes that left their subscription (listed, but no longer checked).

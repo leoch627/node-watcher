@@ -179,3 +179,25 @@ test('the channel test sends a sample of the real offline alert', async () => {
   assert.match(calls.post[0][1].text, /诊断：入口端口无响应/);
   assert.equal(calls.get.length, 0, 'only the tested channel is used');
 });
+
+test('a probably blocked node says so in the title and in the grouped message', () => {
+  const { service } = createService();
+  const blocked = { kind: 'blocked', summary: '疑似被墙：国内探针都连不上，海外探针正常', detail: 'x' };
+  const single = service.getDigestAlert([offlineItem({ blocked, diagnosis: blocked })], { now: NOW });
+  assert.equal(single.title, '疑似被墙：HK <Primary>');
+  assert.match(single.message, /诊断：疑似被墙/);
+  const other = offlineItem({ node: { id: 'jp', name: 'JP', server: 'jp.example.com', port: 443 } });
+  assert.match(service.getDigestAlert([offlineItem({ blocked, diagnosis: blocked }), other], { now: NOW }).message, /离线（2，其中 1 个疑似被墙）/);
+  assert.match(service.getIncidentAlert({ failing: 9, total: 10, blocked: 8 }, false, '北京联通').message, /其中 8 个从海外探针能正常连接/);
+});
+
+test('website alerts carry the address, the reason and how long it lasted', () => {
+  const { service } = createService();
+  const site = { name: 'analyzer', url: 'https://a.example.com/healthz' };
+  const down = service.getSiteAlert(site, { since: '2026-09-01T08:07:00.000Z', failures: 3, error: '返回 HTTP 502' }, NOW);
+  assert.equal(down.title, '网站打不开：analyzer');
+  assert.match(down.message, /已 3 分钟，连续 3 次检查失败\n原因：返回 HTTP 502/);
+  const up = service.getSiteAlert(site, { since: '2026-09-01T08:00:00.000Z', recovered: true }, NOW);
+  assert.equal(up.online, true);
+  assert.match(up.message, /中断 10 分钟/);
+});
