@@ -289,6 +289,7 @@ class SchedulerService {
       recoveryThreshold: clamp(monitoring.recoveryThreshold, 1, 10, 2),
       notifyRecovery: monitoring.notifyRecovery !== false,
       flapWindowMinutes,
+      mutedHosts: new Set((Array.isArray(monitoring.mutedHosts) ? monitoring.mutedHosts : []).map(host => String(host).toLowerCase())),
       flap: { enabled: monitoring.flapDetection !== false, count: clamp(monitoring.flapCount, 2, 10, 3), windowMs: flapWindowMinutes * 60000 },
       oneRtt: monitoring.unifiedDelay !== false
     };
@@ -492,6 +493,15 @@ class SchedulerService {
   // Applies the incident rule for one probe and returns its pending node events
   // ({ kind, node, status, monitor, probe }); nothing is committed here.
   async collectAlerts(results, totalNodes, { monitor = monitorService, probe = null, partial = false } = {}) {
+    const { mutedHosts } = this.alertSettings();
+    if (mutedHosts.size) {
+      const muted = node => mutedHosts.has(String(node?.server || '').toLowerCase());
+      // Commit their events without a message, so unmuting does not replay old ones, and keep them
+      // out of the incident ratio.
+      for (const status of results) if (status.alertEvent && muted(status.node)) monitor.markAlertSent(status.node.id, status.alertEvent);
+      results = results.filter(status => !muted(status.node));
+      totalNodes -= this.nodes.filter(muted).length;
+    }
     const key = probe?.id || 'local';
     const probeName = probe?.name || null;
     const failing = results.filter(item => item.online === false).length;

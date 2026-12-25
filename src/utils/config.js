@@ -92,6 +92,8 @@ class ConfigManager {
         flapDetection: true,
         flapCount: 3,
         flapWindowMinutes: 60,
+        // Entry hosts whose nodes are checked and logged as usual but never notified about.
+        mutedHosts: [],
         // How often subscriptions are re-downloaded (independent of the probe interval).
         subscriptionRefreshMinutes: parseInt(process.env.SUBSCRIPTION_REFRESH_MINUTES, 10) || 30,
         // Drop nodes a subscription no longer lists; off = keep them listed (unchecked) as retired.
