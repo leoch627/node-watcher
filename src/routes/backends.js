@@ -15,18 +15,19 @@ const GITHUB_SCRIPT_URL = 'https://raw.githubusercontent.com/leoch627/node-watch
 // POSIX single-quoting: the commands below are pasted into a root shell.
 const sq = value => `'${String(value).replace(/'/g, "'\\''")}'`;
 
-// Downloads the installer from GitHub: mirrors first on a mainland China IP, then direct.
-const FROM_GITHUB = `{ P=; case "$(wget -qO- -T 4 -t 1 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || wget -qO- -T 4 -t 1 https://ipinfo.io/country 2>/dev/null)" in `
-  + `*loc=CN*|CN) P='https://gh-proxy.com/ https://ghproxy.net/';; esac; `
-  + `for m in $P ''; do wget -T 15 -t 2 -O node-watcher.sh "$m"${GITHUB_SCRIPT_URL} && break; done; }`;
+// Downloads the installer from GitHub: mirrors first on a mainland China IP, otherwise direct first with
+// the mirrors as fallback (the country lookup may be blocked too). No wget -t: BusyBox lacks it.
+const FROM_GITHUB = `{ M='https://gh-proxy.com/ https://ghproxy.net/'; O="'' $M"; case "$(wget -qO- -T 4 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || wget -qO- -T 4 https://ipinfo.io/country 2>/dev/null)" in `
+  + `*loc=CN*|CN) O="$M ''";; esac; `
+  + `for m in $O; do [ "$m" = "''" ] && m=; wget -T 15 -O node-watcher.sh "$m"${GITHUB_SCRIPT_URL} && break; done; }`;
 
 // Shell snippet that leaves a freshly downloaded node-watcher.sh behind or fails. The panel copy must
 // match the checksum in the command (which only a signed-in admin sees); otherwise GitHub is used.
 function fetchScript(base, source) {
-  if (CUSTOM_SCRIPT_URL) return `wget -T 15 -t 2 -O node-watcher.sh ${sq(CUSTOM_SCRIPT_URL)}`;
+  if (CUSTOM_SCRIPT_URL) return `wget -T 15 -O node-watcher.sh ${sq(CUSTOM_SCRIPT_URL)}`;
   if (source === 'github' || !installScript.installer) return FROM_GITHUB;
   const url = `${base.replace(/^ws/, 'http')}${installScript.PATH}`;
-  return `{ { wget -T 15 -t 2 -O node-watcher.sh ${sq(url)} && echo '${installScript.installer.sha256}  node-watcher.sh' | sha256sum -c - ; } || ${FROM_GITHUB}; }`;
+  return `{ { wget -T 15 -O node-watcher.sh ${sq(url)} && echo '${installScript.installer.sha256}  node-watcher.sh' | sha256sum -c - ; } || ${FROM_GITHUB}; }`;
 }
 
 // Base URL miaospeed backends dial for reverse links. Behind an HTTPS reverse proxy this is

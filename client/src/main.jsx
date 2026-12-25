@@ -115,7 +115,7 @@ function App() {
         {data ? <Page key={route.page} section={route.section} /> : spinner}
       </main>
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t bg-card pb-[env(safe-area-inset-bottom)] lg:hidden">{PAGES.map(item => <NavButton key={item.id} item={item} active={route.page === item.id} onClick={() => go(item.id)} stacked />)}</nav>
-      {message && <div role={message.error ? 'alert' : 'status'} className={cn('fixed inset-x-4 bottom-24 z-[60] flex items-center gap-2 rounded-lg border px-4 py-3 text-sm shadow-lg sm:left-auto sm:max-w-sm lg:bottom-4', message.error ? 'border-red-200 bg-red-50 text-red-800' : 'bg-card')}>{message.error ? <X className="size-4 shrink-0" /> : <Check className="size-4 shrink-0 text-emerald-600" />}{message.text}</div>}
+      {message && <div role={message.error ? 'alert' : 'status'} className={cn('fixed inset-x-4 top-4 z-[60] flex items-center gap-2 rounded-lg border px-4 py-3 text-sm shadow-lg sm:left-auto sm:max-w-sm lg:top-auto lg:bottom-4', message.error ? 'border-red-200 bg-red-50 text-red-800' : 'bg-card')}>{message.error ? <X className="size-4 shrink-0" /> : <Check className="size-4 shrink-0 text-emerald-600" />}{message.text}</div>}
     </div>
   </TooltipProvider></AppContext.Provider>;
 }
