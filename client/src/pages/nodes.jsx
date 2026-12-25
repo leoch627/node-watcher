@@ -499,3 +499,7 @@ function Stat({ label, value, detail, tone }) {
     <div className="mt-0.5 truncate text-xs text-muted-foreground">{detail}</div>
   </div>;
 }
+
+export function NodesPage() {
+  return null;
+}

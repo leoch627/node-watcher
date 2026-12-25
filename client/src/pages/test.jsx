@@ -312,3 +312,7 @@ function RunningCard({ job, now, onCancel }) {
     </div>
   </section>;
 }
+
+export function TestPage() {
+  return null;
+}
