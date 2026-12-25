@@ -148,8 +148,8 @@ test('deploy commands are shell-safe even with a hostile Host header', () => {
   assert.match(ok.scriptBinary, /probe --mode binary --connect 'wss:\/\/monitor\.example\.com\/miaospeed\/reverse\/m-1' --token 'tok_en-1'$/);
   for (const host of ["a.example.com';reboot;'", 'a.example.com$(id)', 'a b', '']) {
     const info = connectInfo(req(host), record);
-    for (const command of [info.script, info.scriptBinary, info.docker, info.binary]) {
-      assert.ok(!/reboot|\$\(|';/.test(command.replace(/'[^']*'/g, '')), command);
+    for (const command of [info.script, info.scriptBinary, info.scriptGithub, info.scriptBinaryGithub, info.docker, info.binary]) {
+      assert.ok(!/reboot|\$\(id\)|a\.example|a b/.test(command), command);
     }
     assert.equal(info.url, 'ws://localhost/miaospeed/reverse/m-1');
   }
@@ -307,4 +307,34 @@ test('backends keep a location for the blocked-node verdict, and the default pro
   assert.equal(defaultProbe.call({ list: () => items }), 'm-1');
   items[1].online = false;
   assert.equal(defaultProbe.call({ list: () => items }), 'local');
+});
+
+test('probe command prefers the panel script, verifies it and never runs a stale copy', () => {
+  const { connectInfo } = require('../src/routes/backends');
+  const { spawnSync } = require('node:child_process');
+  const { installer, serve } = require('../src/services/installScript');
+  const info = connectInfo({ protocol: 'https', get: () => 'monitor.example.com' }, { id: 'm-1', token: 't' });
+  assert.ok(info.script.includes("'https://monitor.example.com/install/node-watcher.sh'") && info.script.includes(installer.sha256));
+  assert.ok(!info.scriptGithub.includes('monitor.example.com/install'));
+  const run = (command, shell, env) => spawnSync(shell, ['-c', `
+wget() { for u; do :; done; case "$u" in
+  *cdn-cgi*) [ -n "$LOC" ] && echo "loc=$LOC" ;; *ipinfo*) return 1 ;;
+  *monitor.example.com*) echo panel; [ -z "$PANEL_DOWN" ] ;;
+  https://gh-proxy.com/*) echo m1; [ -z "$MIRROR_DOWN" ] ;; https://ghproxy.net/*) echo m2; [ -z "$MIRROR_DOWN" ] ;;
+  *) echo direct; [ -z "$DIRECT_DOWN" ] ;; esac; }
+sha256sum() { cat >/dev/null; [ -z "$BAD_SUM" ]; }
+bash() { echo run; }
+${command}
+exit 0`], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout.trim().split('\n').join(' ');
+  for (const shell of ['sh', 'bash']) {
+    assert.equal(run(info.script, shell, {}), 'panel run');
+    assert.equal(run(info.script, shell, { BAD_SUM: '1', LOC: 'CN' }), 'panel m1 run');
+    assert.equal(run(info.script, shell, { PANEL_DOWN: '1', LOC: 'HK' }), 'panel direct run');
+    assert.equal(run(info.scriptGithub, shell, { LOC: 'CN', MIRROR_DOWN: '1' }), 'm1 m2 direct run');
+    assert.equal(run(info.script, shell, { PANEL_DOWN: '1', LOC: 'CN', MIRROR_DOWN: '1', DIRECT_DOWN: '1' }), 'panel m1 m2 direct');
+  }
+  let body;
+  const res = { set: () => res, type: () => res, send: value => { body = value; return res; } };
+  serve({}, res);
+  assert.equal(require('node:crypto').createHash('sha256').update(body).digest('hex'), installer.sha256);
 });

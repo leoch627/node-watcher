@@ -42,6 +42,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 COPY scripts ./scripts
+COPY node-watcher.sh ./
 COPY --from=web-builder /app/public ./public
 
 RUN mkdir -p /app/data /app/logs && chown -R node:node /app

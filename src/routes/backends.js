@@ -7,12 +7,27 @@ const { generateMtlsBundle } = require('../utils/certs');
 const router = express.Router();
 const SAFE_IMAGE = /^[A-Za-z0-9._\/:@-]+$/;
 const MIAOSPEED_IMAGE = SAFE_IMAGE.test(process.env.MIAOSPEED_IMAGE || '') ? process.env.MIAOSPEED_IMAGE : 'airportr/miaospeed:4.7.8';
-// One-click installer (same mirror as the README's master install command).
-const SCRIPT_URL = process.env.PROBE_SCRIPT_URL
-  || 'https://ghfast.top/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh';
+const installScript = require('../services/installScript');
+// Optional custom location of the one-click installer; by default the panel serves its own copy.
+const CUSTOM_SCRIPT_URL = process.env.PROBE_SCRIPT_URL || '';
+const GITHUB_SCRIPT_URL = 'https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh';
 
 // POSIX single-quoting: the commands below are pasted into a root shell.
 const sq = value => `'${String(value).replace(/'/g, "'\\''")}'`;
+
+// Downloads the installer from GitHub: mirrors first on a mainland China IP, then direct.
+const FROM_GITHUB = `{ P=; case "$(wget -qO- -T 4 -t 1 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || wget -qO- -T 4 -t 1 https://ipinfo.io/country 2>/dev/null)" in `
+  + `*loc=CN*|CN) P='https://gh-proxy.com/ https://ghproxy.net/';; esac; `
+  + `for m in $P ''; do wget -T 15 -t 2 -O node-watcher.sh "$m"${GITHUB_SCRIPT_URL} && break; done; }`;
+
+// Shell snippet that leaves a freshly downloaded node-watcher.sh behind or fails. The panel copy must
+// match the checksum in the command (which only a signed-in admin sees); otherwise GitHub is used.
+function fetchScript(base, source) {
+  if (CUSTOM_SCRIPT_URL) return `wget -T 15 -t 2 -O node-watcher.sh ${sq(CUSTOM_SCRIPT_URL)}`;
+  if (source === 'github' || !installScript.installer) return FROM_GITHUB;
+  const url = `${base.replace(/^ws/, 'http')}${installScript.PATH}`;
+  return `{ { wget -T 15 -t 2 -O node-watcher.sh ${sq(url)} && echo '${installScript.installer.sha256}  node-watcher.sh' | sha256sum -c - ; } || ${FROM_GITHUB}; }`;
+}
 
 // Base URL miaospeed backends dial for reverse links. Behind an HTTPS reverse proxy this is
 // wss://<domain>; MIAOSPEED_PUBLIC_URL overrides what the request suggests. The Host header is
@@ -31,16 +46,19 @@ function reverseBase(req) {
 
 // Everything a new reverse backend needs: its URL plus ready-to-run commands per platform.
 function connectInfo(req, record) {
-  const url = `${reverseBase(req)}${backends.REVERSE_PREFIX}${encodeURIComponent(record.id)}`;
+  const base = reverseBase(req);
+  const url = `${base}${backends.REVERSE_PREFIX}${encodeURIComponent(record.id)}`;
   // -upload: miaospeed refuses upload speed tests unless it is started with it.
   const args = `server -connect ${sq(url)} -token ${sq(record.token)} -upload`;
-  const probe = mode => `wget -N ${sq(SCRIPT_URL)} && bash node-watcher.sh probe${mode ? ` --mode ${mode}` : ''} --connect ${sq(url)} --token ${sq(record.token)}`;
+  const probe = (mode, source) => `${fetchScript(base, source)} && bash node-watcher.sh probe${mode ? ` --mode ${mode}` : ''} --connect ${sq(url)} --token ${sq(record.token)}`;
   return {
     url,
     token: record.token,
     secure: url.startsWith('wss://'),
     script: probe(null),
     scriptBinary: probe('binary'),
+    scriptGithub: probe(null, 'github'),
+    scriptBinaryGithub: probe('binary', 'github'),
     docker: `docker run -d --name miaospeed --restart unless-stopped ${MIAOSPEED_IMAGE} ${args}`,
     binary: `./miaospeed ${args}`,
     // url (validated above) and token (base64url) contain no characters cmd.exe treats specially.
