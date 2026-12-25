@@ -2,7 +2,8 @@
 // Downloads the miaospeed release for this platform into ./bin (npm run setup:bin).
 // Works on Linux (incl. Raspberry Pi armv6/armv7/arm64), macOS, FreeBSD and Windows; every archive
 // is checked against the SHA-256 published with the GitHub release before it is unpacked.
-//   GITHUB_MIRROR=https://ghfast.top/   prefix for github.com downloads (mainland China)
+//   GITHUB_MIRROR=https://gh-proxy.com/   prefix for github.com downloads; set automatically when this
+//                                       machine has a mainland China IP (GITHUB_MIRROR=none disables it)
 //   HTTPS_PROXY=http://127.0.0.1:7890   use a proxy
 const crypto = require('crypto');
 const fs = require('fs');
@@ -50,6 +51,23 @@ async function download(url, file) {
   fs.writeFileSync(file, Buffer.from(response.data));
 }
 
+// Mirror prefix for github.com: GITHUB_MIRROR (or GH_PROXY) if set, gh-proxy.com on a mainland China IP.
+// The archive hash is pinned above, so the mirror cannot swap the binary.
+async function githubMirrors(env = process.env, lookup = fetchText) {
+  const configured = String(env.GITHUB_MIRROR || env.GH_PROXY || '').trim();
+  if (configured) return configured === 'none' ? [] : [configured.replace(/\/*$/, '/')];
+  for (const [url, pattern] of [['https://www.cloudflare.com/cdn-cgi/trace', /^loc=([A-Z]{2})$/m], ['https://ipinfo.io/country', /^([A-Z]{2})\s*$/]]) {
+    const country = pattern.exec(await lookup(url).catch(() => ''))?.[1];
+    if (country) return country === 'CN' ? ['https://gh-proxy.com/', 'https://ghproxy.net/'] : [];
+  }
+  return [];
+}
+
+async function fetchText(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
+  return response.ok ? response.text() : '';
+}
+
 function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
@@ -64,15 +82,24 @@ async function setupMiaospeed({ binDir = path.join(__dirname, '..', 'bin'), forc
     return dest;
   }
   const asset = `miaospeed-${key}-${MIAOSPEED_VERSION}.${windows ? 'zip' : 'tar.gz'}`;
-  const mirror = String(process.env.GITHUB_MIRROR || '').replace(/\/?$/, process.env.GITHUB_MIRROR ? '/' : '');
-  const url = `${mirror}https://github.com/AirportR/miaospeed/releases/download/${MIAOSPEED_VERSION}/${asset}`;
+  const source = `https://github.com/AirportR/miaospeed/releases/download/${MIAOSPEED_VERSION}/${asset}`;
+  const mirrors = await githubMirrors();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nw-miaospeed-'));
   try {
     const archive = path.join(work, asset);
-    console.log(`Downloading ${url}`);
-    await download(url, archive);
-    const actual = sha256(archive);
-    if (actual !== MIAOSPEED_SHA256[key]) throw new Error(`Checksum mismatch for ${asset} (got ${actual})`);
+    const urls = [...mirrors, ''].map(prefix => prefix + source);
+    for (const [index, url] of urls.entries()) {
+      try {
+        console.log(`Downloading ${url}`);
+        await download(url, archive);
+        const actual = sha256(archive);
+        if (actual !== MIAOSPEED_SHA256[key]) throw new Error(`Checksum mismatch for ${asset} (got ${actual})`);
+        break;
+      } catch (error) {
+        if (index === urls.length - 1) throw error;
+        console.warn(`Mirror failed (${error.message}); trying the next source`);
+      }
+    }
     // bsdtar on Windows 10+ and macOS reads zip as well as tar.gz.
     execFileSync('tar', ['-xf', archive, '-C', work], { stdio: 'inherit' });
     const binary = path.join(work, `miaospeed-${key}${windows ? '.exe' : ''}`);
@@ -95,4 +122,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { MIAOSPEED_VERSION, MIAOSPEED_SHA256, target, setupMiaospeed };
+module.exports = { MIAOSPEED_VERSION, MIAOSPEED_SHA256, target, githubMirrors, setupMiaospeed };

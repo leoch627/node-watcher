@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const installScript = require('./services/installScript');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const path = require('path');
@@ -66,6 +67,9 @@ app.use(bodyParser.urlencoded({ extended: true, limit: '4mb' }));
 
 // Serve static files
 app.use(express.static(path.join(__dirname, '../public')));
+
+// Installer for probe machines (public: the script contains no secrets)
+app.get(installScript.PATH, installScript.serve);
 
 // Public API routes
 // Liveness: the web server is up. `status` reads "degraded" while the local miaospeed is enabled but
