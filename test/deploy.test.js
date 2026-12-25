@@ -42,6 +42,10 @@ if (command === 'ss') {
   for (const port of (process.env.MOCK_BUSY_PORTS || '').split(',').filter(Boolean)) console.log('LISTEN 0 128 [::]:' + port + ' [::]:*');
   if (process.env.MOCK_ALL_PORTS_BUSY) for (let port = 1000; port <= 10000; port++) console.log('LISTEN 0 128 0.0.0.0:' + port + ' 0.0.0.0:*');
 }
+if (command === 'wget' && args[0] === '--version') {
+  console.log('GNU Wget 1.21.4 built on linux-gnu.');
+  process.exit(0);
+}
 if (command === 'curl' || command === 'wget') {
   const url = args.at(-1);
   if (url === 'https://www.cloudflare.com/cdn-cgi/trace') {
@@ -488,6 +492,24 @@ test('wget-only systems can install missing Compose', context => {
   const result = deployment.run({ MOCK_NO_COMPOSE: '1' });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(deployment.systemCalls().some(args => args[0] === 'wget'));
+});
+
+test('retry option is only passed to GNU wget', context => {
+  const script = fs.readFileSync(path.join(__dirname, '..', 'node-watcher.sh'), 'utf8');
+  const start = script.indexOf('run_wget() {');
+  const functions = script.slice(start, script.indexOf('detect_github_route() {'))
+    + script.slice(script.indexOf('fetch_file() {'), script.indexOf('download() {'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'node-watcher-wget-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const wget = path.join(directory, 'wget');
+  const run = version => {
+    fs.writeFileSync(wget, `#!/bin/bash\nif [[ "$1" == --version ]]; then ${version}; fi\necho "$*"\n`, { mode: 0o755 });
+    const result = spawnSync('/bin/bash', ['-c', `${functions}\nfetch_text https://a.test\nfetch_file https://b.test out 15 1`], { encoding: 'utf8', env: { PATH: directory } });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n');
+  };
+  assert.deepEqual(run('echo GNU Wget 1.21.4; exit 0'), ['-t 1 -qO- -T 4 https://a.test', '-t 2 -T 15 -O out https://b.test']);
+  assert.deepEqual(run('echo "wget: unrecognized option: version" >&2; exit 1'), ['-qO- -T 4 https://a.test', '-T 15 -O out https://b.test']);
 });
 
 test('unhealthy containers do not report successful deployment', context => {
