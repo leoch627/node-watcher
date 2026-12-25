@@ -43,8 +43,18 @@ if (command === 'ss') {
   if (process.env.MOCK_ALL_PORTS_BUSY) for (let port = 1000; port <= 10000; port++) console.log('LISTEN 0 128 0.0.0.0:' + port + ' 0.0.0.0:*');
 }
 if (command === 'curl' || command === 'wget') {
-  if (process.env.MOCK_DOWNLOAD_FAIL) process.exit(1);
   const url = args.at(-1);
+  if (url === 'https://www.cloudflare.com/cdn-cgi/trace') {
+    if (!process.env.MOCK_COUNTRY) process.exit(1);
+    console.log('ip=192.0.2.1\\nloc=' + process.env.MOCK_COUNTRY);
+    process.exit(0);
+  }
+  if (url === 'https://ipinfo.io/country') {
+    if (!process.env.MOCK_COUNTRY_FALLBACK) process.exit(1);
+    console.log(process.env.MOCK_COUNTRY_FALLBACK);
+    process.exit(0);
+  }
+  if (process.env.MOCK_DOWNLOAD_FAIL) process.exit(1);
   const destination = args[args.indexOf(command === 'curl' ? '-o' : '-O') + 1];
   const source = fs.readFileSync(process.env.MOCK_SOURCE);
   if (url === 'https://ghfast.top/https://raw.githubusercontent.com/docker/docker-install/master/install.sh') fs.writeFileSync(destination, '#!/bin/sh\\nmock-install\\n');
@@ -380,9 +390,62 @@ test('missing Compose installs the matching verified binary for both architectur
     const result = deployment.run({ MOCK_NO_COMPOSE: '1', MOCK_ARCH: arch });
     assert.equal(result.status, 0, result.stderr);
     assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === `https://ghfast.top/https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-${asset}`));
-    assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === `https://ghfast.top/https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-${asset}.sha256`));
+    assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === `https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-${asset}.sha256`));
     assert.ok(deployment.systemCalls().some(args => args[0] === 'install'));
   }
+});
+
+test('GitHub downloads use the mirror only for mainland China or an unknown country', context => {
+  const file = 'https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-aarch64';
+  const mirrored = `https://ghfast.top/${file}`;
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'node-watcher-mirror-'));
+  context.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const callsFile = path.join(temporary, 'calls');
+  const source = fs.readFileSync(script, 'utf8');
+  const functions = source.slice(source.indexOf("github_route=''"), source.indexOf('hub_mirror_loaded=true'));
+  for (const [env, expected] of [
+    [{ MOCK_COUNTRY: 'CN' }, [mirrored, `${file}.sha256`]],
+    [{ MOCK_COUNTRY: 'HK' }, [file, `${file}.sha256`]],
+    [{ MOCK_COUNTRY_FALLBACK: 'JP' }, [file, `${file}.sha256`]],
+    [{}, [mirrored, `${file}.sha256`]],
+    [{ MOCK_COUNTRY: 'CN', MOCK_MIRROR_FAIL: '1' }, [mirrored, file, `${file}.sha256`]],
+    [{ MOCK_COUNTRY: 'CN', MOCK_DIRECT_FAIL: '1' }, [mirrored, `${file}.sha256`, `${mirrored}.sha256`]],
+    [{ MOCK_COUNTRY: 'CN', GH_PROXY: 'none' }, [file, `${file}.sha256`]],
+    [{ MOCK_COUNTRY: 'US', GH_PROXY: 'https://mirror.example' }, [`https://mirror.example/${file}`, `${file}.sha256`]]
+  ]) {
+    const result = spawnSync('bash', ['-c', `set -euo pipefail
+warn() { printf '%s\\n' "$*" >&2; }
+curl() {
+  local url="\${!#}"
+  printf '%s\\n' "$url" >> "$CALLS"
+  case "$url" in
+    *cdn-cgi/trace) [[ -n "\${MOCK_COUNTRY:-}" ]] || return 7; printf 'ip=x\\nloc=%s\\n' "$MOCK_COUNTRY" ;;
+    https://ipinfo.io/country) [[ -n "\${MOCK_COUNTRY_FALLBACK:-}" ]] || return 7; printf '%s\\n' "$MOCK_COUNTRY_FALLBACK" ;;
+    https://ghfast.top/*) [[ -z "\${MOCK_MIRROR_FAIL:-}" ]] ;;
+    https://github.com/*) [[ -z "\${MOCK_DIRECT_FAIL:-}" ]] ;;
+  esac
+}
+${functions}
+download '${file}' /dev/null || exit 1
+download_checksum '${file}.sha256' /dev/null || exit 1`],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, CALLS: callsFile, ...env } });
+    assert.equal(result.status, 0, result.stderr);
+    const urls = fs.readFileSync(callsFile, 'utf8').trim().split('\n');
+    fs.unlinkSync(callsFile);
+    assert.deepEqual(urls.filter(url => url.includes('docker-compose')), expected, JSON.stringify(env));
+    assert.ok(urls.filter(url => url.includes('cdn-cgi')).length <= 1, 'the country is looked up once');
+  }
+});
+
+test('setup:bin picks the mirror from the environment or the country', async () => {
+  const { githubMirror } = require('../scripts/setup-binaries');
+  const lookup = answers => async url => { const body = answers[url.includes('ipinfo') ? 1 : 0]; if (!body) throw new Error('offline'); return body; };
+  assert.equal(await githubMirror({}, lookup(['ip=1\nloc=CN\ntls=x'])), 'https://ghfast.top/');
+  assert.equal(await githubMirror({}, lookup(['loc=HK\n'])), '');
+  assert.equal(await githubMirror({}, lookup([null, 'CN\n'])), 'https://ghfast.top/');
+  assert.equal(await githubMirror({}, lookup([])), '');
+  assert.equal(await githubMirror({ GITHUB_MIRROR: 'https://m.example' }, lookup(['loc=US'])), 'https://m.example/');
+  assert.equal(await githubMirror({ GITHUB_MIRROR: 'none' }, lookup(['loc=CN'])), '');
 });
 
 test('Compose installation rejects bad checksums and disabled installation', context => {
