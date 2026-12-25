@@ -48,7 +48,7 @@ export const mainDelay = (status, oneRtt) => (oneRtt && status?.rtt ? status.rtt
 export const backendTypeLabels = { local: '本机', forward: '正向', reverse: '反向' };
 
 export function Select({ value, onChange, children, className = '', ...props }) {
-  return <div className={`relative ${className}`}><select className="h-9 w-full appearance-none rounded-md border bg-background pl-3 pr-8 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-50" value={value} onChange={e => onChange(e.target.value)} {...props}>{children}</select><ChevronDown className="pointer-events-none absolute right-2.5 top-2.5 size-4 text-muted-foreground" /></div>;
+  return <div className={`relative ${className}`}><select className="h-8 w-full appearance-none rounded-md border bg-background pl-2.5 pr-7 text-xs outline-none focus:ring-2 focus:ring-ring disabled:opacity-50" value={value} onChange={e => onChange(e.target.value)} {...props}>{children}</select><ChevronDown className="pointer-events-none absolute right-2 top-2.5 size-3.5 text-muted-foreground" /></div>;
 }
 
 export function EmptyRow({ columns, children }) {
@@ -56,8 +56,8 @@ export function EmptyRow({ columns, children }) {
 }
 
 export function PageHeader({ title, description, actions }) {
-  return <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-    <div className="min-w-0"><h1 className="text-xl font-semibold">{title}</h1>{description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}</div>
+  return <div className="mb-3 flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3"><h1 className="text-base font-semibold">{title}</h1>{description && <p className="text-xs text-muted-foreground">{description}</p>}</div>
     {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
   </div>;
 }

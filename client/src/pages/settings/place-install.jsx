@@ -1,47 +1,50 @@
-// Second step of adding a testing place: the command to run on that machine, and whether it connected.
-import { useRef, useState } from 'react';
-import { Check, CircleCheck, Copy, LoaderCircle, TriangleAlert } from 'lucide-react';
+// Address, token and deploy commands of a reverse probe, with its live connection state.
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Advanced, Callout, Field } from '@/lib/ui';
-import { CopyField, copyText } from '@/lib/copy-field';
-import { Select } from '@/lib/shared';
+import { DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { CopyField } from '@/lib/copy-field';
+import { formatTime, Segmented, Select } from '@/lib/shared';
+import { Dot, Field, Note } from '@/lib/ui';
 
 const isLoopback = url => { try { return /^(localhost|127\.|\[::1\])/.test(new URL(url).hostname); } catch { return false; } };
 
-export function PlaceInstall({ info, again, online, onCopied, onClose, notify }) {
+// key -> [tab, label, command from the panel's script, command from GitHub's script]
+const METHODS = {
+  script: ['一键脚本', '一键脚本（Docker，root）', 'script', 'scriptGithub'],
+  systemd: ['二进制 systemd', '一键脚本（二进制 + systemd，root）', 'scriptBinary', 'scriptBinaryGithub'],
+  docker: ['docker run', 'docker run', 'docker'],
+  binary: ['Linux / macOS', 'Linux / macOS 二进制（自备 miaospeed）', 'binary'],
+  windows: ['Windows', 'Windows 二进制（自备 miaospeed.exe）', 'windows']
+};
+
+function LinkState({ place }) {
+  const online = place?.online === true;
+  const items = online
+    ? [`连接数 ${place.sessions ?? '-'}`, `版本 ${place.version || '-'}`, `IP ${place.remote || '-'}`]
+    : [`最后在线 ${formatTime(place?.lastSeen)}`];
+  return <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-3 py-1.5 text-xs">
+    <span className="flex items-center gap-1.5 font-medium"><Dot tone={online ? 'ok' : 'warn'} className={online ? '' : 'animate-pulse'} />{online ? '在线' : '等待连接'}</span>
+    {items.map(item => <span key={item} className="font-mono text-[11px] text-muted-foreground">{item}</span>)}
+  </div>;
+}
+
+export function PlaceInstall({ info, place, onCopied, onClose, notify }) {
+  const [method, setMethod] = useState('script');
   const [source, setSource] = useState('panel');
-  const [copied, setCopied] = useState(false);
-  const box = useRef(null);
-  const github = source === 'github';
-  const command = github ? info.scriptGithub : info.script;
-  const copy = async () => {
-    if (await copyText(command, box.current)) { setCopied(true); onCopied(); } else notify('复制失败，请手动选中文字复制', true);
-  };
-  return <div className="grid min-w-0 gap-4">
-    <DialogHeader className="pr-6"><DialogTitle>{again ? `重新安装「${info.backend.name}」` : '添加检测点（第 2 步，共 2 步）'}</DialogTitle><DialogDescription>在那台机器上用 root 运行这一条命令</DialogDescription></DialogHeader>
-    <pre ref={box} className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/40 p-3 font-mono text-xs">{command}</pre>
-    <Button type="button" className="h-11 w-full text-base" onClick={copy}>{copied ? <Check /> : <Copy />}{copied ? '已复制，去那台机器上粘贴运行' : '复制命令'}</Button>
-    <div role="status">{online
-      ? <Callout tone="good" icon={CircleCheck} title="已连上，可以关掉了" />
-      : <div className="flex items-center gap-3 rounded-xl border px-4 py-3 text-sm"><LoaderCircle className="size-5 shrink-0 animate-spin text-muted-foreground" />等它连上来…</div>}</div>
-    <div className="grid gap-1.5 text-xs leading-5">
-      <p className="text-muted-foreground">命令只显示这一次，关掉就看不到了。</p>
-      {isLoopback(info.url) && <p className="flex gap-1.5 text-red-700"><TriangleAlert className="mt-0.5 size-4 shrink-0" />你是用 localhost 打开面板的，别的机器连不上。请换成域名或 IP 打开面板，再重新生成命令。</p>}
-      {info.secure === false && <p className="flex gap-1.5 text-red-700"><TriangleAlert className="mt-0.5 size-4 shrink-0" />面板没有用 https，节点密码在路上可能被偷看，只建议在自己的局域网里用。</p>}
+  const [, label, panelKey, githubKey] = METHODS[method];
+  const command = info[githubKey && source === 'github' ? githubKey : panelKey];
+  return <div className="grid min-w-0 gap-3">
+    <DialogHeader className="pr-6"><DialogTitle className="break-all">部署反向探针：{info.backend.name}</DialogTitle></DialogHeader>
+    <LinkState place={place} />
+    {info.secure === false && <Note tone="warning">ws:// 未加密，token 和节点配置明文传输；可用 HTTPS 域名打开面板或设置 MIAOSPEED_PUBLIC_URL=wss://域名 后重置 token。</Note>}
+    {isLoopback(info.url) && <Note tone="danger">主控地址是 localhost，其他机器无法连接；用域名或 IP 打开面板后重置 token。</Note>}
+    <CopyField label="主控地址" value={info.url} notify={notify} />
+    <CopyField label="token（关闭后不再显示，可重置）" value={info.token} notify={notify} onCopied={onCopied} />
+    <div className="grid min-w-0 gap-2 border-t pt-3">
+      <div className="overflow-x-auto"><Segmented size="sm" value={method} onChange={setMethod} options={Object.entries(METHODS).map(([key, [tab]]) => [key, tab])} /></div>
+      <Field label="脚本来源"><Select value={source} onChange={setSource} disabled={!githubKey}><option value="panel">面板（校验 SHA-256，失败回退 GitHub）</option><option value="github">GitHub（国内 IP 走镜像）</option></Select></Field>
+      <CopyField label={label} value={command} notify={notify} onCopied={onCopied} className="max-h-52" />
     </div>
-    <Advanced title="其他安装方式" className="-mx-6">
-      <div className="grid gap-4 px-6 py-4">
-        <Field label="安装脚本从哪里下载"><Select value={source} onChange={value => { setSource(value); setCopied(false); }}>
-          <option value="panel">本面板（推荐，下载失败才用 GitHub）</option><option value="github">GitHub（国内机器自动走镜像）</option>
-        </Select></Field>
-        <CopyField label="不用 Docker（树莓派、小内存机器，用 root 运行）" value={github ? info.scriptBinaryGithub : info.scriptBinary} notify={notify} />
-        <CopyField label="直接用 Docker（机器上已经装好 Docker）" value={info.docker} notify={notify} />
-        <CopyField label="Linux / macOS 程序（先自己下载 miaospeed）" value={info.binary} notify={notify} />
-        <CopyField label="Windows 程序（先自己下载 miaospeed）" value={info.windows} notify={notify} />
-        {info.secure === false && <p className="text-xs leading-5 text-muted-foreground">面板有 https 域名的话，用域名打开面板再生成命令，或给面板设置 MIAOSPEED_PUBLIC_URL=wss://你的域名。</p>}
-      </div>
-    </Advanced>
-    <Button type="button" variant={online ? 'default' : 'outline'} className="sm:justify-self-end" onClick={onClose}>{online ? '完成' : '关闭'}</Button>
+    <DialogFooter><Button type="button" variant="outline" onClick={onClose}>关闭</Button></DialogFooter>
   </div>;
 }

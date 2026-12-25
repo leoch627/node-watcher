@@ -1,4 +1,4 @@
-// Charts of the 节点 page, smokeping style: the small graph of a row and the full one of a node.
+// Charts of the 节点 page, smokeping style: the sparkline of a row and the full chart of a node.
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 // Exponentially weighted moving average; gaps (no data) stay gaps and do not reset the average.
@@ -108,7 +108,7 @@ const clock = time => { const d = new Date(time); return `${two(d.getHours())}:$
 const dayLabel = time => { const d = new Date(time); return `${two(d.getMonth() + 1)}/${two(d.getDate())}`; };
 
 // Full chart of one node: min–max smoke, mean ± σ, mean (or EWMA) coloured by loss, hover details.
-export function DetailChart({ data, smooth, alpha, technical }) {
+export function DetailChart({ data, smooth, alpha, oneRtt }) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
   const { series, start, step } = data;
@@ -118,7 +118,7 @@ export function DetailChart({ data, smooth, alpha, technical }) {
     const tops = series.filter(item => item?.avg != null).map(item => Math.max(item.avg + (item.sd || 0), item.max ?? 0));
     return niceCeil((percentile(tops, 0.97) || 50) * 1.08);
   }, [series]);
-  const H = 240;
+  const H = 220;
   const M = { left: 48, right: 12, top: 10, bottom: 26 };
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = H - M.top - M.bottom;
@@ -198,20 +198,21 @@ export function DetailChart({ data, smooth, alpha, technical }) {
     </svg>}
     {hover != null && <div className="pointer-events-none absolute top-1 z-10 w-[180px] rounded-md border bg-popover px-3 py-2 text-xs shadow-md" style={{ left: tipLeft }}>
       <div className="mb-1 font-medium">{dayLabel(start + hover * step)} {clock(start + hover * step)}–{clock(start + (hover + 1) * step)}</div>
-      {!item ? <div className="text-muted-foreground">这段时间没有测</div> : <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 tabular-nums">
+      {!item ? <div className="text-muted-foreground">无检测数据</div> : <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 tabular-nums">
         <span className="text-muted-foreground">平均</span><span className={latencyTone(item.avg)}>{fmtMs(item.avg)} ms</span>
-        {smooth && <><span className="text-muted-foreground">平滑后</span><span>{fmtMs(ewma[hover])} ms</span></>}
+        {smooth && <><span className="text-muted-foreground">EWMA</span><span>{fmtMs(ewma[hover])} ms</span></>}
         <span className="text-muted-foreground">最低 / 最高</span><span>{fmtMs(item.min)} / {fmtMs(item.max)} ms</span>
-        <span className="text-muted-foreground">波动</span><span>{fmtMs(item.sd)} ms</span>
+        <span className="text-muted-foreground">抖动 σ</span><span>{fmtMs(item.sd)} ms</span>
         <span className="text-muted-foreground">丢包</span><span className={item.total - item.ok ? 'text-red-700' : ''}>{item.total - item.ok}/{item.total}（{Math.round(((item.total - item.ok) / item.total) * 100)}%）</span>
       </div>}
     </div>}
     <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 sm:pl-12 text-[11px] text-muted-foreground">
       <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-3 rounded bg-emerald-600" />平均</span>
-      {smooth && <span className="inline-flex items-center gap-1.5"><span className="h-[3px] w-3 rounded bg-emerald-800" />平滑后（去掉偶尔的尖峰）</span>}
-      {technical && <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-sm bg-emerald-500/40" />平常的波动范围</span>}
-      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-sm bg-emerald-500/20" />最低到最高</span>
-      <span className="inline-flex items-center gap-1.5">没测通的比例：{LOSS_COLORS.map(([limit, color, text]) => <span key={limit} className="inline-flex items-center gap-1"><span className="h-1 w-3 rounded" style={{ background: color }} />{text}</span>)}</span>
+      {smooth && <span className="inline-flex items-center gap-1.5"><span className="h-[3px] w-3 rounded bg-emerald-800" />EWMA</span>}
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-sm bg-emerald-500/40" />平均 ± σ</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-sm bg-emerald-500/20" />min–max</span>
+      <span className="inline-flex items-center gap-1.5">丢包：{LOSS_COLORS.map(([limit, color, text]) => <span key={limit} className="inline-flex items-center gap-1"><span className="h-1 w-3 rounded" style={{ background: color }} />{text}</span>)}</span>
+      <span>{oneRtt ? '1-RTT 延迟' : 'HTTP 延迟（含建连）'}</span>
     </div>
   </div>;
 }

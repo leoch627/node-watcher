@@ -55,7 +55,7 @@ class SubscriptionService {
     const { content, userinfo } = await this.fetchWithInfo(subscriptionUrl);
     const result = nodeParser.parseContent(content);
     if (result.proxies.length === 0) {
-      throw new Error('订阅里没有识别到能用的节点');
+      throw new Error('订阅未解析出有效节点');
     }
     logger.info(`Parsed ${result.proxies.length} ${result.format} nodes`);
     return { ...result, ...(userinfo ? { userinfo } : {}) };

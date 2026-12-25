@@ -133,17 +133,21 @@ test('forward backends are validated and tokens never appear in list()', () => {
   assert.ok(listed.includes('"pinned":true'));
 });
 
-test('errors shown in the settings are plain Chinese', () => {
-  const { plainError } = require('../src/miaospeed/backends');
-  assert.match(plainError('cannot reach the miaospeed backend: connect ECONNREFUSED 1.2.3.4:8765'), /拒绝连接/);
-  assert.match(plainError('cannot reach the miaospeed backend: Unexpected server response: 404'), /（404）/);
-  assert.equal(plainError('cannot reach the miaospeed backend: odd'), '连不上：odd');
-  assert.equal(plainError('客户端私钥与证书不匹配'), '客户端私钥与证书不匹配');
-  assert.equal(plainError(null), null);
+test('connection errors are returned unmodified, validation errors are Chinese', async () => {
+  // A port that was just released, so the dial is refused.
+  const server = require('node:net').createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise(resolve => server.close(resolve));
+  const dialer = new BackendManager({ store: memoryStore(), local: { ...noLocal, enabled: true, error: 'exited with code 1', status: () => ({ ready: false, version: null, error: 'exited with code 1' }) } });
+  const state = await dialer.checkForward({ id: 'm-1', name: 'x', type: 'forward', url: `ws://127.0.0.1:${port}/`, token: 't' });
+  assert.equal(state.online, false);
+  assert.equal(state.error, `cannot reach the miaospeed backend: connect ECONNREFUSED 127.0.0.1:${port}`);
+  assert.equal(dialer.list()[0].error, 'exited with code 1');
   const manager = new BackendManager({ store: { ...memoryStore(), saveConfig: () => false }, local: noLocal });
-  assert.throws(() => manager.create({ type: 'reverse' }), /名字/);
+  assert.throws(() => manager.create({ type: 'reverse' }), /名称/);
   assert.throws(() => manager.create({ name: 'x', type: 'other' }), /类型/);
-  assert.throws(() => manager.create({ name: 'x', type: 'reverse' }), /没有保存成功/);
+  assert.throws(() => manager.create({ name: 'x', type: 'reverse' }), /保存失败/);
 });
 
 test('task nodes carry the node id as proxy name', () => {

@@ -26,21 +26,21 @@ export function ExcludedNodesDialog({ open, onClose, onRestored, notify }) {
     }
   };
   const restoreAll = () => {
-    if (confirm(`恢复全部 ${items.length} 个节点，重新开始检测？`)) restore('all', '/api/nodes/excluded', '已全部恢复');
+    if (confirm(`恢复全部 ${items.length} 个节点？`)) restore('all', '/api/nodes/excluded', '已全部恢复');
   };
   const icon = key => (busy === key ? <LoaderCircle className="animate-spin" /> : <RotateCcw />);
   return <Dialog open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <DialogContent className="max-w-lg">
       <DialogHeader>
-        <DialogTitle>已忽略的节点</DialogTitle>
-        <DialogDescription>这些节点不显示也不检测，恢复后重新开始。</DialogDescription>
+        <DialogTitle>已排除的节点{items ? `（${items.length}）` : ''}</DialogTitle>
+        <DialogDescription>不展示、不巡检、不告警；恢复后重新开始检测。</DialogDescription>
       </DialogHeader>
-      <div className="max-h-80 divide-y overflow-y-auto rounded-md border">
+      <div className="max-h-96 divide-y overflow-y-auto rounded-md border">
         {!items && <div className="flex justify-center py-8"><LoaderCircle className="size-5 animate-spin text-muted-foreground" /></div>}
-        {items?.length === 0 && <div className="py-8 text-center text-sm text-muted-foreground">没有忽略任何节点</div>}
-        {items?.map(item => <div key={item.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
-          <div className="min-w-0 truncate font-medium" title={item.name}>{item.name}</div>
-          <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => restore(item.id, `/api/nodes/excluded/${encodeURIComponent(item.id)}`, `已恢复“${item.name}”`)}>{icon(item.id)}恢复</Button>
+        {items?.length === 0 && <div className="py-8 text-center text-sm text-muted-foreground">没有已排除的节点</div>}
+        {items?.map(item => <div key={item.id} className="flex items-center justify-between gap-3 px-3 py-1 text-xs">
+          <div className="min-w-0"><div className="truncate font-medium" title={item.name}>{item.name}</div>{item.id !== item.name && <div className="truncate font-mono text-[11px] text-muted-foreground" title={item.id}>{item.id}</div>}</div>
+          <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => restore(item.id, `/api/nodes/excluded/${encodeURIComponent(item.id)}`, `已恢复“${item.name}”`)}>{icon(item.id)}恢复</Button>
         </div>)}
       </div>
       <DialogFooter>

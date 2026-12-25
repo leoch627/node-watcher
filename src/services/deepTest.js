@@ -210,8 +210,8 @@ class DeepTestService extends EventEmitter {
     if (this.current?.status === 'running') throw Object.assign(new Error('已有深度测试正在运行'), { status: 409 });
     if (!PRESETS[preset]) throw Object.assign(new Error('Unknown test type'), { status: 400 });
     const backend = this.manager.get(backendId || '') || this.manager.available()[0];
-    if (!backend) throw Object.assign(new Error('没有可用的 miaospeed 后端'), { status: 409 });
-    if (!backend.enabled || backend.online === false) throw Object.assign(new Error(`后端 ${backend.name} 不可用`), { status: 409 });
+    if (!backend) throw Object.assign(new Error('没有可用的探针'), { status: 409 });
+    if (!backend.enabled || backend.online === false) throw Object.assign(new Error(`探针 ${backend.name} 不可用`), { status: 409 });
     const pool = Array.isArray(nodes) ? nodes : (this.getNodes() || []);
     const selected = selectNodes(pool, { nodeIds, sourceId: Array.isArray(nodes) ? null : sourceId, include, exclude });
     if (selected.length === 0) throw Object.assign(new Error('没有符合条件的节点'), { status: 400 });
@@ -326,7 +326,7 @@ class DeepTestService extends EventEmitter {
         // that answered the latency test; unreachable nodes alone say nothing.
         const reachable = [...done].filter(id => job.results[id].http > 0);
         if (upload && reachable.length && reachable.every(id => !job.results[id].speed[pass.key].avg)) {
-          job.warnings.push(`${pass.label}：全部为 0，后端可能没有以 -upload 启动（miaospeed 默认不开放上传测速）`);
+          job.warnings.push(`${pass.label}：全部为 0，探针可能没有以 -upload 启动（miaospeed 默认不开放上传测速）`);
         }
       } catch (error) {
         if (error.aborted && signal.aborted) throw error;
