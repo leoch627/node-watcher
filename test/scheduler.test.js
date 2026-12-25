@@ -285,6 +285,30 @@ test('recovery notices can be switched off: they are committed without a message
   assert.deepEqual(harness.calls.marked, [['a', 'recovered']]);
 });
 
+test('nodes behind a muted entry host send nothing and do not count towards an incident', async () => {
+  const harness = alertHarness();
+  const scheduler = schedulerWith(harness);
+  const monitoring = require('../src/utils/config').getConfig().monitoring;
+  monitoring.mutedHosts = ['cf.example.com'];
+  const muted = (id, online, event) => { const item = result(id, online, event); return { ...item, node: { ...item.node, server: 'CF.example.com' } }; };
+  try {
+    const results = [
+      ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map(id => muted(id, false, 'offline')),
+      muted('j', true, 'recovered'), muted('k', false, 'flapping'), muted('l', true, 'stable'),
+      result('m', false, 'offline'), result('n', true)
+    ];
+    scheduler.nodes = results.map(item => item.node);
+    await scheduler.dispatchAlerts(results, results.length);
+    await scheduler.dispatchAlerts(results.filter(item => item.node.id !== 'm'), results.length);
+  } finally {
+    delete monitoring.mutedHosts;
+    harness.restore();
+  }
+  assert.deepEqual(harness.calls.incident, []);
+  assert.deepEqual(harness.calls.digest, [[['offline', 'm']]]);
+  assert.deepEqual(harness.calls.marked.filter(([id]) => 'ajkl'.includes(id)).slice(0, 4), [['a', 'offline'], ['j', 'recovered'], ['k', 'flapping'], ['l', 'stable']]);
+});
+
 function fakeProbes(probes) {
   const monitors = new Map(probes.map(probe => [probe.id, new MonitorService({
     historyPath: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nw-sched-')), 'history.json')

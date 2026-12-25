@@ -94,6 +94,14 @@ router.put('/monitoring', (req, res) => {
       updates.unifiedDelay = body.unifiedDelay;
     }
 
+    if (body.mutedHosts !== undefined) {
+      const hosts = Array.isArray(body.mutedHosts) ? body.mutedHosts.map(host => String(host).trim().toLowerCase()) : null;
+      if (!hosts || hosts.length > 100 || hosts.some(host => !/^[a-z0-9._:-]{1,253}$/.test(host))) {
+        return res.status(400).json({ success: false, error: '静音入口必须是域名或 IP 列表（不带端口和协议，最多 100 个）' });
+      }
+      updates.mutedHosts = [...new Set(hosts)];
+    }
+
     for (const [key, label] of [['pruneRemovedNodes', '自动删除已移出订阅的节点'], ['notifyRecovery', '恢复通知'], ['flapDetection', '抖动抑制']]) {
       if (body[key] === undefined) continue;
       if (typeof body[key] !== 'boolean') {

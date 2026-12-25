@@ -57,7 +57,7 @@ export function useAutoSave(send, { after, quiet = false } = {}) {
 
 const MONITORING_DEFAULTS = {
   checkIntervalMinutes: 5, timeoutSeconds: 10, retryAttempts: 1, failureThreshold: 2, recoveryThreshold: 2, notifyRecovery: true,
-  flapDetection: true, flapCount: 3, flapWindowMinutes: 60, subscriptionRefreshMinutes: 30, pruneRemovedNodes: false,
+  flapDetection: true, flapCount: 3, flapWindowMinutes: 60, mutedHosts: [], subscriptionRefreshMinutes: 30, pruneRemovedNodes: false,
   customHealthCheckUrl: '', unifiedDelay: true
 };
 
@@ -129,6 +129,13 @@ function parseUrl(text) {
   return text;
 }
 
+function parseHosts(text) {
+  const hosts = [...new Set(text.toLowerCase().split(/[\s,，]+/).filter(Boolean))];
+  const bad = hosts.find(host => !/^[a-z0-9._:-]+$/.test(host));
+  if (bad) throw new Error(`${bad} 不是域名或 IP`);
+  return hosts.join(', ');
+}
+
 const Grid = ({ children }) => <div className="grid grid-cols-2 gap-x-4 gap-y-4 p-3 pb-4 sm:grid-cols-3 xl:grid-cols-4">{children}</div>;
 const time = minutes => (minutes ? duration(minutes * 60000) : '0m');
 
@@ -172,6 +179,8 @@ export function AdvancedSettings() {
         <SwitchParam label="抖动抑制" {...toggle('flapDetection')} />
         <NumberParam label="抖动窗口" unit="分钟" min={10} max={1440} {...bind('flapWindowMinutes')} />
         <NumberParam label="抖动次数" unit="次" min={2} max={10} {...bind('flapCount')} />
+        <CommitParam className="col-span-full" label="静音入口" unit="域名 / IP，逗号分隔" hint="照常检测和记录日志，不推送离线 / 恢复 / 抖动，也不计入大面积故障比例" autoCapitalize="none" spellCheck={false} placeholder="cf.example.com"
+          status={status.mutedHosts} value={(values.mutedHosts || []).join(', ')} parse={parseHosts} onSave={text => save({ mutedHosts: text ? text.split(', ') : [] })} />
       </Grid></Panel>
       <Panel title="订阅"><Grid>
         <NumberParam label="订阅刷新间隔" unit="分钟" min={1} max={1440} {...bind('subscriptionRefreshMinutes')} />
