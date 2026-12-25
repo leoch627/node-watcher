@@ -5,9 +5,9 @@ const notificationService = require('../services/notification');
 
 // The service words these for the server log; the dashboard shows them to a person.
 const TEST_ERRORS = {
-  'Bark URL not configured': '还没有填写 Bark 地址',
-  'Email transporter not initialized': '邮箱还没有设置好',
-  'Telegram bot token or chat ID not configured': '还没有填写 Telegram Bot Token 和 Chat ID'
+  'Bark URL not configured': 'Bark URL 未配置',
+  'Email transporter not initialized': 'SMTP 未启用或未配置',
+  'Telegram bot token or chat ID not configured': 'Telegram Bot Token 或 Chat ID 未配置'
 };
 
 // Get notification settings
@@ -66,7 +66,7 @@ router.put('/:type', (req, res) => {
     if (!['bark', 'email', 'telegram'].includes(type)) {
       return res.status(400).json({
         success: false,
-        error: '不支持这种通知方式'
+        error: '不支持的通知渠道'
       });
     }
 
@@ -88,7 +88,7 @@ router.put('/:type', (req, res) => {
     } else {
       res.status(500).json({
         success: false,
-        error: '设置没有保存成功，请检查磁盘空间和文件权限'
+        error: '配置写入失败，请检查磁盘空间和文件权限'
       });
     }
   } catch (error) {
@@ -107,7 +107,7 @@ router.post('/test/:type', async (req, res) => {
     if (!['bark', 'email', 'telegram'].includes(type)) {
       return res.status(400).json({
         success: false,
-        error: '不支持这种通知方式'
+        error: '不支持的通知渠道'
       });
     }
 
@@ -115,7 +115,7 @@ router.post('/test/:type', async (req, res) => {
 
     res.json({
       success: result.success,
-      message: result.success ? 'Test notification sent' : '测试通知没有发出去',
+      message: result.success ? 'Test notification sent' : '测试通知发送失败',
       error: TEST_ERRORS[result.error] || result.error
     });
   } catch (error) {
@@ -147,13 +147,13 @@ function sanitizeSettings(type, input = {}, current = {}) {
 function validateSettings(type, settings) {
   if (!settings.enabled) return null;
   if (type === 'bark') {
-    if (!/^https?:\/\//i.test(settings.url || '')) return '请输入完整的 Bark 推送地址';
+    if (!/^https?:\/\//i.test(settings.url || '')) return 'Bark URL 必须以 http:// 或 https:// 开头';
   }
   if (type === 'email') {
-    if (!settings.host || !settings.auth?.user || !settings.auth?.pass || !settings.from || !settings.to) return '请完整填写邮件服务器、账号、密码和收发件人';
-    if (!Number.isInteger(settings.port) || settings.port < 1 || settings.port > 65535) return '邮件端口必须在 1 到 65535 之间';
+    if (!settings.host || !settings.auth?.user || !settings.auth?.pass || !settings.from || !settings.to) return 'SMTP 缺少必填项：host、user、pass、from、to';
+    if (!Number.isInteger(settings.port) || settings.port < 1 || settings.port > 65535) return 'SMTP port 必须是 1–65535 的整数';
   }
-  if (type === 'telegram' && (!settings.botToken || !settings.chatId)) return '请填写 Telegram Bot Token 和 Chat ID';
+  if (type === 'telegram' && (!settings.botToken || !settings.chatId)) return '缺少 Telegram Bot Token 或 Chat ID';
   return null;
 }
 

@@ -1,65 +1,103 @@
-// Every node on one line, the ones with a problem first. A line opens into the full story.
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronRight, EyeOff, FlaskConical, Gauge, LoaderCircle, Search, Waypoints, X } from 'lucide-react';
+// Home page: every node with all its numbers in one dense table, the failing ones first.
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ChevronRight, Columns3, EyeOff, FlaskConical, Gauge, LoaderCircle, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { useApp } from '@/lib/app';
-import { ago, speedWord } from '@/lib/explain';
-import { api, mainDelay, PageHeader, readStored, regionFlag, Segmented, Select, writeStored } from '@/lib/shared';
-import { Card, Dot, Empty } from '@/lib/ui';
+import { ago, STATE_LABELS } from '@/lib/explain';
+import { api, formatTime, mainDelay, readStored, regionFlag, Segmented, Select, writeStored } from '@/lib/shared';
+import { DataTable, Dot, NoData, Note, TD, TR } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 import { ExcludedNodesDialog } from './excluded-dialog';
 import { fmtLoss, fmtMs, latencyTone, niceCeil, percentile, Sparkline } from './node-charts';
-import { CheckProgress, dotTone, lastCheckOf, lastedText, toneText, useExplainedNodes, useIgnoreNodes, useNodeCheck } from './node-common';
+import { dotTone, probeViews, problemTexts, STATE_ORDER, toneText, useExcludeNodes, useExplainedNodes, useNodeCheck } from './node-common';
 import { NodeDetail } from './node-detail';
+import { StatusStrip } from './node-status';
 
-export { ewmaSeries } from './node-charts';
-
-const RANGES = [['24', '1 天'], ['72', '3 天'], ['168', '7 天']];
-const ALPHAS = [['0.5', '弱'], ['0.3', '中'], ['0.15', '强']];
-const FILTERS = [['all', '全部'], ['problem', '有问题'], ['ok', '正常']];
-// Columns of 详细数据, with the direction the first click sorts in.
-const COLUMNS = [
-  { key: 'last', label: '当前', first: 'asc' }, { key: 'loss', label: '丢包', first: 'desc' }, { key: 'sent', label: '次数', first: 'desc' },
-  { key: 'avg', label: '平均', first: 'asc' }, { key: 'best', label: '最低', first: 'asc' }, { key: 'worst', label: '最高', first: 'asc' },
-  { key: 'sd', label: '抖动', first: 'asc' }
-];
-const SPEED_TONES = { 快: 'text-emerald-700', 一般: 'text-amber-700', 慢: 'text-red-700' };
+const RANGES = [['24', '24h'], ['72', '3d'], ['168', '7d']];
 const NO_SORT = { key: '', dir: 'asc' };
+const HIDDEN_KEY = 'nw-node-columns-hidden';
 
-const storedOption = (key, options, fallback) => { const value = readStored(key, ''); return options.some(([option]) => option === value) ? value : fallback; };
-function storedSort() {
-  try { const value = JSON.parse(readStored('nw-latency-sort', '')); return COLUMNS.some(column => column.key === value?.key) ? value : NO_SORT; } catch { return NO_SORT; }
-}
+const storedList = key => { try { const value = JSON.parse(readStored(key, '[]')); return Array.isArray(value) ? value : []; } catch { return []; } };
+const storedSort = () => { try { const value = JSON.parse(readStored('nw-latency-sort', '')); return typeof value?.key === 'string' ? { key: value.key, dir: value.dir === 'desc' ? 'desc' : 'asc' } : NO_SORT; } catch { return NO_SORT; } };
+const validAlpha = value => Number(value) >= 0.01 && Number(value) <= 1;
+const storedAlpha = () => { const value = readStored('nw-ewma-alpha', '0.3'); return validAlpha(value) ? value : '0.3'; };
 const regionOf = status => status.node.region || status.media?.exit?.region || '';
 const toggled = (set, id) => { const next = new Set(set); if (!next.delete(id)) next.add(id); return next; };
+const unique = values => [...new Set(values.filter(Boolean))].sort();
 const rowId = id => `node-${id}`;
-
 const decoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
+const uptimeOf = (row, key) => { const item = row.status.uptime?.[key]; return item?.totalChecks ? item.uptimePercentage : null; };
+const uptimeTone = value => (value == null || value >= 99 ? '' : value >= 95 ? 'text-amber-700' : 'text-red-700');
+const Clip = ({ children, title = children, className }) => <span title={title || undefined} className={cn('block truncate', className)}>{children || '-'}</span>;
+
+// key, label, first: direction of the first click, value: what sorting compares, cell: what is shown.
+// text columns are left aligned, the others are numbers.
+function buildColumns({ probes, activeProbe, oneRtt, scaleMax, smooth, alpha }) {
+  const number = (key, label, first, value, tone, format = fmtMs, title) => ({ key, label, first, value, title, cell: row => <span className={tone?.(value(row))}>{format(value(row))}</span> });
+  const stat = (key, label, field, first, tone, format, title) => number(key, label, first, row => (row.entry?.summary?.sent ? row.entry.summary[field] ?? null : null), tone, format, title);
+  const percent = value => (value == null ? '-' : `${value}%`);
+  const lossTone = value => (value >= 5 ? 'font-medium text-red-700' : value >= 1 ? 'text-amber-700' : '');
+  return [
+    { key: 'name', label: '节点', text: true, first: 'asc', value: row => row.status.node.name },
+    { key: 'state', label: '状态', text: true, first: 'asc', value: row => STATE_ORDER.indexOf(row.info.state), cell: row => <span className={cn('whitespace-nowrap', toneText(row.info.tone))}>{row.info.label}</span> },
+    { key: 'protocol', label: '协议', text: true, first: 'asc', value: row => row.status.node.protocol || '', cell: row => row.status.node.protocol },
+    ...probeViews({}, probes, null).map(({ probe }) => ({
+      key: `probe:${probe.id}`, label: probe.name, first: 'asc', title: `${probe.name} 的${oneRtt ? ' RTT' : ' HTTP 延迟'}（ms）${probe.online ? '' : '；探针离线，为最后一次结果'}`,
+      // Offline sorts after every delay, untested last.
+      value: row => { const view = row.views.find(item => item.probe.id === probe.id); return view.online == null ? null : view.online ? mainDelay(view, oneRtt) ?? 1e8 : 1e9; },
+      cell: row => {
+        const view = row.views.find(item => item.probe.id === probe.id);
+        const delay = view.online ? mainDelay(view, oneRtt) : null;
+        const tone = !probe.online || row.info.state === 'removed' ? 'text-muted-foreground' : view.online === false ? 'font-medium text-red-700' : latencyTone(delay);
+        return <span className={tone} title={`RTT ${fmtMs(view.rtt)} ms / HTTP ${fmtMs(view.responseTime)} ms\n${formatTime(view.lastCheck)}`}>{view.online == null ? '-' : view.online ? (delay == null ? '在线' : fmtMs(delay)) : '离线'}</span>;
+      }
+    })),
+    number('last', 'RTT', 'asc', row => (row.status.online ? row.status.rtt ?? null : null), latencyTone, fmtMs, `当前 1-RTT 延迟（ms），探针 ${activeProbe?.name || '-'}`),
+    number('http', 'HTTP', 'asc', row => (row.status.online ? row.status.responseTime ?? null : null), null, fmtMs, 'HTTP 延迟（ms，含建连）'),
+    stat('loss', '丢包', 'loss', 'desc', lossTone, fmtLoss),
+    { key: 'since', label: '离线时长 / 起始', text: true, first: 'asc', value: row => Date.parse(row.info.since) || null, cell: row => (row.info.since ? <span className="whitespace-nowrap font-mono tabular-nums"><span className="text-red-700">{ago(row.info.since)}</span> <span className="text-muted-foreground">{formatTime(row.info.since)}</span></span> : '-') },
+    { key: 'error', label: '诊断 / 错误', text: true, first: 'asc', value: row => problemTexts(row.info).join(' · ') || null, cell: row => { const texts = problemTexts(row.info); return <Clip className={cn('w-64', toneText(row.info.tone))} title={texts.join('\n')}>{texts.join(' · ')}</Clip>; } },
+    stat('avg', '平均', 'avg', 'asc', latencyTone), stat('best', '最低', 'best', 'asc'), stat('worst', '最高', 'worst', 'desc'),
+    stat('sd', 'RTT σ', 'sd', 'desc', null, fmtMs, '延迟标准差（ms）'),
+    stat('sent', '次数', 'sent', 'desc', null, value => value ?? '-', '所选时间段的检测次数'),
+    { key: 'graph', label: `0–${scaleMax} ms`, text: true, title: `统一纵轴，满格 ${scaleMax} ms；红色为丢包${smooth ? `；EWMA α=${alpha}` : ''}`, menu: '延迟图',
+      cell: row => <div className="w-40">{row.entry && <Sparkline avg={row.entry.avg} loss={row.entry.loss} scaleMax={scaleMax} smooth={smooth} alpha={alpha} className="block h-5 w-full" />}</div> },
+    ...['24h', '7d', '30d'].map(key => number(`up${key}`, `${key} 在线率`, 'asc', row => uptimeOf(row, key), uptimeTone, percent)),
+    number('fails', '连续失败', 'desc', row => row.status.consecutiveFailures ?? null, value => (value > 0 ? 'text-red-700' : 'text-muted-foreground'), value => value ?? '-'),
+    { key: 'address', label: '地址:端口', text: true, first: 'asc', value: row => `${row.status.node.server}:${row.status.node.port}`, cell: row => <Clip className="max-w-52 font-mono">{`${row.status.node.server}:${row.status.node.port}`}</Clip> },
+    { key: 'source', label: '订阅', text: true, first: 'asc', value: row => row.status.node.subscription || '', cell: row => <Clip className="max-w-28">{row.status.node.subscription}</Clip> },
+    { key: 'checked', label: '上次检测', text: true, first: 'desc', value: row => Date.parse(row.status.lastCheck) || null, cell: row => <span className="whitespace-nowrap font-mono tabular-nums text-muted-foreground">{formatTime(row.status.lastCheck)}</span> }
+  ];
+}
+
+const compare = (x, y) => (typeof x === 'string' ? x.localeCompare(y, 'zh-CN', { numeric: true }) : x - y);
 
 export function NodesPage({ section: rawSection }) {
   const section = decoded(rawSection || '');
   const { nodes, probes, activeProbe, chooseProbe, monitoring, system, selected, setSelected, reload, notify, go } = useApp();
   const explained = useExplainedNodes();
-  const { check, job, running } = useNodeCheck();
-  const { ignore, busy } = useIgnoreNodes();
-  const [range, setRange] = useState(() => storedOption('nw-latency-range', RANGES, '168'));
-  const [technical, setTechnical] = useState(() => readStored('nw-node-details', '0') === '1');
-  const [smoothOn, setSmoothOn] = useState(() => readStored('nw-ewma', '0') === '1');
-  const [alpha, setAlpha] = useState(() => storedOption('nw-ewma-alpha', ALPHAS, '0.3'));
+  const { check, running } = useNodeCheck();
+  const { exclude, busy } = useExcludeNodes();
+  const [range, setRange] = useState(() => { const value = readStored('nw-latency-range', ''); return RANGES.some(([key]) => key === value) ? value : '168'; });
+  const [smooth, setSmooth] = useState(() => readStored('nw-ewma', '0') === '1');
+  const [alphaText, setAlphaText] = useState(storedAlpha);
   const [sort, setSort] = useState(storedSort);
+  const [hidden, setHidden] = useState(() => new Set(storedList(HIDDEN_KEY)));
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [source, setSource] = useState('all');
   const [region, setRegion] = useState('all');
-  const [extra, setExtra] = useState('all');
+  const [protocol, setProtocol] = useState('all');
   const [expanded, setExpanded] = useState(() => new Set(section ? [section] : []));
   const [latency, setLatency] = useState(null);
-  const [ignoredOpen, setIgnoredOpen] = useState(false);
+  const [excludedOpen, setExcludedOpen] = useState(false);
+  const [tableRef, tableWidth] = useWidth();
   const probeId = activeProbe?.id || '';
   const oneRtt = monitoring?.unifiedDelay !== false;
-  const smooth = technical && smoothOn;
+  const alpha = validAlpha(alphaText) ? Number(alphaText) : 0.3;
+  const rangeLabel = RANGES.find(([key]) => key === range)[1];
 
   const finishedAt = system.jobs?.health?.finishedAt;
   useEffect(() => {
@@ -78,43 +116,41 @@ export function NodesPage({ section: rawSection }) {
     return () => clearTimeout(timer);
   }, [section]);
 
-  const store = (key, setter) => value => { setter(value); writeStored(key, typeof value === 'boolean' ? (value ? '1' : '0') : value); };
-  const chooseRange = store('nw-latency-range', setRange);
-  const chooseTechnical = store('nw-node-details', setTechnical);
-  const chooseSmooth = store('nw-ewma', setSmoothOn);
-  const chooseAlpha = store('nw-ewma-alpha', setAlpha);
-  const saveSort = next => { setSort(next); writeStored('nw-latency-sort', JSON.stringify(next)); };
-  // First click sorts, the second turns the order around, the third goes back to problems first.
-  const clickSort = column => saveSort(sort.key !== column.key ? { key: column.key, dir: column.first }
-    : sort.dir === column.first ? { key: column.key, dir: column.first === 'asc' ? 'desc' : 'asc' } : NO_SORT);
+  const chooseRange = value => { setRange(value); writeStored('nw-latency-range', value); };
+  const chooseSmooth = value => { setSmooth(value); writeStored('nw-ewma', value ? '1' : '0'); };
+  const chooseAlpha = value => { setAlphaText(value); if (validAlpha(value)) writeStored('nw-ewma-alpha', value); };
+  const chooseHidden = next => { setHidden(next); writeStored(HIDDEN_KEY, JSON.stringify([...next])); };
+  // First click sorts, the second turns the order around, the third goes back to failing nodes first.
+  const clickSort = column => {
+    const next = sort.key !== column.key ? { key: column.key, dir: column.first }
+      : sort.dir === column.first ? { key: column.key, dir: column.first === 'asc' ? 'desc' : 'asc' } : NO_SORT;
+    setSort(next);
+    writeStored('nw-latency-sort', JSON.stringify(next));
+  };
 
-  const rows = useMemo(() => explained.map(item => {
-    const entry = latency?.nodes?.[item.status.node.id];
-    const stats = entry?.summary || {};
-    return { ...item, entry, values: {
-      last: item.status.online ? mainDelay(item.status, oneRtt) : null, loss: stats.sent ? stats.loss : null, sent: stats.sent || null,
-      avg: stats.avg ?? null, best: stats.best ?? null, worst: stats.worst ?? null, sd: stats.sd ?? null
-    } };
-  }), [explained, latency, oneRtt]);
-  const matchesFilter = (row, key) => key === 'all' || (key === 'problem' ? row.problem : row.info.state === 'ok');
-  const matchesExtra = row => extra === 'all' || (extra === 'loss' ? row.values.loss > 0 : row.info.state === extra);
+  const rows = useMemo(() => explained.map(item => ({
+    ...item, entry: latency?.nodes?.[item.status.node.id], views: probeViews(item.status, probes, activeProbe),
+    delay: item.status.online ? mainDelay(item.status, oneRtt) : null
+  })), [explained, latency, probes, activeProbe, oneRtt]);
   const query = search.trim().toLowerCase();
-  const shown = rows.filter(row => {
+  const matchesState = row => filter === 'all' || (filter === 'problem' ? row.problem : filter === 'loss' ? row.entry?.summary?.loss > 0 : row.info.state === filter);
+  const filtered = rows.filter(row => {
     const { node } = row.status;
-    return matchesFilter(row, filter)
-      && (!query || `${node.name} ${node.server} ${node.protocol} ${regionOf(row.status)}`.toLowerCase().includes(query))
-      && (!technical || ((source === 'all' || node.subscription === source) && (region === 'all' || regionOf(row.status) === region) && matchesExtra(row)));
+    const code = regionOf(row.status);
+    return matchesState(row) && (source === 'all' || node.subscription === source) && (region === 'all' || code === region) && (protocol === 'all' || node.protocol === protocol)
+      && (!query || `${node.name} ${node.server}:${node.port} ${node.protocol} ${code}`.toLowerCase().includes(query));
   });
-  if (technical && sort.key) {
-    const sign = sort.dir === 'asc' ? 1 : -1;
-    shown.sort((a, b) => {
-      const [x, y] = [a.values[sort.key], b.values[sort.key]];
-      if (x == null || y == null) return (x == null) - (y == null);
-      return (x - y) * sign;
-    });
-  }
-  // One scale for every small graph so rows compare at a glance; outliers are clipped.
-  const scaleMax = niceCeil(Math.max(50, Math.min(1500, (percentile(shown.map(row => row.values.avg), 0.9) || 100) * 1.3)));
+  // One scale for every sparkline so rows compare at a glance; outliers are clipped.
+  const scaleMax = niceCeil(Math.max(50, Math.min(1500, (percentile(filtered.map(row => row.entry?.summary?.avg), 0.9) || 100) * 1.3)));
+  const columns = buildColumns({ probes, activeProbe, oneRtt, scaleMax, smooth, alpha });
+  const sorting = columns.find(column => column.key === sort.key && column.value);
+  const shown = !sorting ? filtered : [...filtered].sort((a, b) => {
+    const [x, y] = [sorting.value(a), sorting.value(b)];
+    if (x == null || y == null) return (x == null) - (y == null);
+    return compare(x, y) * (sort.dir === 'asc' ? 1 : -1);
+  });
+  const visible = columns.slice(1).filter(column => !hidden.has(column.key));
+
   const chosen = rows.filter(row => selected.has(row.status.node.id)).map(row => row.status.node);
   const chosenIds = chosen.map(node => node.id);
   const allShown = shown.length > 0 && shown.every(row => selected.has(row.status.node.id));
@@ -124,125 +160,105 @@ export function NodesPage({ section: rawSection }) {
     return next;
   });
   const test = ids => { setSelected(new Set(ids)); go('test', 'selected'); };
-  const clearFilters = () => { setSearch(''); setFilter('all'); setSource('all'); setRegion('all'); setExtra('all'); };
+  const filtering = query || [filter, source, region, protocol].some(value => value !== 'all');
+  const clearFilters = () => { setSearch(''); setFilter('all'); setSource('all'); setRegion('all'); setProtocol('all'); };
 
-  const places = probes.filter(probe => probe.enabled);
-  const lastCheck = lastCheckOf(nodes);
-  const ignoredButton = system.excludedCount > 0 && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setIgnoredOpen(true)}><EyeOff />已忽略的节点（{system.excludedCount}）</Button>;
-  const dialog = <ExcludedNodesDialog open={ignoredOpen} onClose={() => setIgnoredOpen(false)} onRestored={reload} notify={notify} />;
-
-  if (!nodes.length) return <>
-    <PageHeader title="节点" />
-    <Card><Empty icon={Waypoints} title="还没有节点" action={<Button onClick={() => go('subscriptions')}>去加订阅</Button>}>加好订阅，节点会自动出现在这里。</Empty></Card>
-    <div className="mt-3">{ignoredButton}</div>{dialog}
-  </>;
+  const sortable = column => (!column.value ? column.label
+    : <button type="button" onClick={() => clickSort(column)} className={cn('inline-flex items-center gap-0.5 hover:text-foreground', sort.key === column.key && 'text-foreground')}>{column.label}{sort.key === column.key && (sort.dir === 'asc' ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />)}</button>);
+  const head = [
+    { label: <span className="flex items-center gap-2"><input type="checkbox" className="size-3.5 accent-zinc-900" checked={allShown} disabled={!shown.length}
+      ref={element => { if (element) element.indeterminate = !allShown && shown.some(row => selected.has(row.status.node.id)); }} onChange={selectShown} aria-label="全选" />{sortable(columns[0])}<span className="font-normal">{filtering ? `${shown.length}/${rows.length}` : ''}</span></span> },
+    ...visible.map(column => ({ label: sortable(column), title: column.title, className: column.text ? '' : 'text-right' }))
+  ];
+  const filterSelect = (label, value, onChange, options) => <Select className="w-[calc(50%-0.25rem)] sm:w-24" value={value} onChange={onChange} aria-label={label}><option value="all">{label}</option>{options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}</Select>;
+  const same = list => unique(list).map(value => [value, value]);
 
   return <>
-    <PageHeader title="节点" description={lastCheck ? `最近检测：${ago(lastCheck)}` : '还没测过'}
-      actions={<Button onClick={() => check()} disabled={running}>{running ? <LoaderCircle className="animate-spin" /> : <Gauge />}{running ? '检测中' : '立即检测'}</Button>} />
-    {job && <div className="mb-4 rounded-xl border bg-card px-4 py-3 shadow-sm"><CheckProgress job={job} /></div>}
-
-    <div className="mb-3 flex flex-wrap items-center gap-2">
-      <Segmented value={filter} onChange={setFilter} options={FILTERS.map(([key, label]) => [key, `${label} ${rows.filter(row => matchesFilter(row, key)).length}`])} />
-      <Segmented value={range} onChange={chooseRange} options={RANGES} />
-      <div className="relative min-w-40 flex-1 lg:max-w-xs"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索节点" aria-label="搜索节点" /></div>
-      {places.length > 1 && <label className="flex items-center gap-2 text-sm text-muted-foreground">从哪里看<Select className="min-w-32 text-foreground" value={probeId} onChange={chooseProbe} aria-label="从哪里看">{places.map(place => <option key={place.id} value={place.id}>{place.name}{place.online ? '' : '（断开了）'}</option>)}</Select></label>}
-      <label className="flex h-9 cursor-pointer items-center gap-2 text-sm text-muted-foreground lg:ml-auto">详细数据<Switch checked={technical} onCheckedChange={chooseTechnical} aria-label="详细数据" /></label>
-    </div>
-    {technical && <TechnicalTools {...{ rows, nodes, range, source, setSource, region, setRegion, extra, setExtra, sort, saveSort, smoothOn, chooseSmooth, alpha, chooseAlpha, scaleMax, oneRtt }} />}
-
-    <Card className={chosen.length ? 'mb-20' : ''}>
-      <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground sm:px-4">
-        <label className="flex shrink-0 cursor-pointer items-center gap-3"><input type="checkbox" className="size-4 accent-zinc-900" checked={allShown} disabled={!shown.length}
-          ref={element => { if (element) element.indeterminate = !allShown && shown.some(row => selected.has(row.status.node.id)); }} onChange={selectShown} aria-label="全选" />全选</label>
-        <span className="flex-1" />
-        {technical ? <div className="hidden shrink-0 lg:flex">{COLUMNS.map(column => <button key={column.key} type="button" onClick={() => clickSort(column)}
-          className={cn('inline-flex w-14 items-center justify-end gap-0.5 hover:text-foreground', sort.key === column.key && 'font-medium text-foreground')}>{column.label}{sort.key === column.key && (sort.dir === 'asc' ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />)}</button>)}</div>
-          : <span className="hidden w-28 shrink-0 text-right sm:block">当前延迟</span>}
-        <span className={cn('hidden shrink-0 sm:block', technical ? 'w-44' : 'w-64')}>最近 {RANGES.find(([key]) => key === range)[1]}</span>
-        <span className="sm:hidden">最近 {RANGES.find(([key]) => key === range)[1]} · 当前延迟</span>
-        <span className="hidden w-4 sm:block" />
+    <h1 className="sr-only">节点</h1>
+    <StatusStrip rows={rows} filter={filter} setFilter={setFilter} rangeLabel={rangeLabel} oneRtt={oneRtt} onShowExcluded={() => setExcludedOpen(true)} />
+    {!nodes.length ? <Note action={<Button size="sm" variant="outline" onClick={() => go('subscriptions')}>添加订阅</Button>}>没有节点。添加订阅或节点链接后自动开始巡检。</Note> : <>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs lg:gap-1.5">
+        <div className="relative w-full sm:w-48"><Search className="absolute left-2.5 top-2 size-4 text-muted-foreground" /><Input className="pl-8" value={search} onChange={event => setSearch(event.target.value)} placeholder="名称 / 地址 / 协议 / 地区" aria-label="搜索节点" /></div>
+        {filterSelect('订阅', source, setSource, same(nodes.map(item => item.node.subscription)))}
+        {filterSelect('地区', region, setRegion, unique(nodes.map(regionOf)).map(code => [code, `${regionFlag(code)} ${code}`]))}
+        {filterSelect('协议', protocol, setProtocol, same(nodes.map(item => item.node.protocol)))}
+        {filterSelect('状态', filter, setFilter, [['problem', '全部异常'], ['loss', '有丢包'], ...Object.entries(STATE_LABELS)])}
+        {filtering && <Button variant="ghost" size="icon" onClick={clearFilters} title="清除筛选" aria-label="清除筛选"><X /></Button>}
+        <Segmented size="sm" value={range} onChange={chooseRange} options={RANGES} />
+        <label className="flex items-center gap-1.5 text-muted-foreground" title="RTT、丢包、平均等统计取自该探针">探针<Select className="w-28 text-foreground" value={probeId} onChange={chooseProbe} aria-label="统计所用探针">{probes.filter(probe => probe.enabled || probe.id === probeId).map(probe => <option key={probe.id} value={probe.id}>{probe.name}{probe.online ? '' : '（离线）'}</option>)}</Select></label>
+        <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">EWMA<Switch checked={smooth} onCheckedChange={chooseSmooth} aria-label="EWMA" /></label>
+        <label className="flex items-center gap-1 text-muted-foreground" title="EWMA 平滑系数，0.01–1，越小越平滑">α<Input type="number" min="0.01" max="1" step="0.05" className={cn('w-14 px-2 text-foreground', !validAlpha(alphaText) && 'border-red-500')} disabled={!smooth} value={alphaText} onChange={event => chooseAlpha(event.target.value)} onBlur={() => { if (!validAlpha(alphaText)) setAlphaText(storedAlpha()); }} aria-label="EWMA α" /></label>
+        <ColumnMenu columns={columns.slice(1)} hidden={hidden} onChange={chooseHidden} />
+        <Button size="sm" onClick={() => check()} disabled={running}>{running ? <LoaderCircle className="animate-spin" /> : <Gauge />}立即检测</Button>
+        {chosen.length > 0 && <div role="toolbar" aria-label="选中的节点" className="flex flex-wrap items-center gap-1.5 rounded-md bg-zinc-200/70 px-2 py-0.5">
+          <span className="font-medium">已选 {chosen.length}</span>
+          <Button size="sm" variant="outline" onClick={() => check(chosenIds)} disabled={running} title={`探针：${activeProbe?.name || '-'}`}><Gauge />检测选中</Button>
+          <Button size="sm" variant="outline" onClick={() => test(chosenIds)}><FlaskConical />深度测试</Button>
+          <Button size="sm" variant="outline" onClick={() => exclude(chosen)} disabled={busy}><EyeOff />排除</Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} aria-label="取消选择"><X /></Button>
+        </div>}
       </div>
-      {!shown.length && <Empty icon={Search} title={filter === 'problem' && !query ? '没有出问题的节点' : '没有符合条件的节点'} action={<Button variant="outline" onClick={clearFilters}>看全部节点</Button>} />}
-      <div className="divide-y">{shown.map(row => {
-        const { id } = row.status.node;
-        return <NodeRow key={id} row={row} technical={technical} scaleMax={scaleMax} smooth={smooth} alpha={Number(alpha)} checked={selected.has(id)} open={expanded.has(id)}
-          onSelect={() => setSelected(current => toggled(current, id))} onToggle={() => setExpanded(current => toggled(current, id))}>
-          <NodeDetail status={row.status} info={row.info} range={range} smooth={smooth} alpha={Number(alpha)} technical={technical} oneRtt={oneRtt} running={running} busy={busy}
-            onCheck={() => check([id])} onTest={() => test([id])} onIgnore={() => ignore([row.status.node])} />
-        </NodeRow>;
-      })}</div>
-    </Card>
-    {!chosen.length && ignoredButton && <div className="mt-3">{ignoredButton}</div>}
-    {dialog}
-
-    {chosen.length > 0 && <div role="toolbar" aria-label="选中的节点" className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 border-t bg-card px-3 py-2.5 shadow-lg lg:bottom-4 lg:left-52 lg:mx-auto lg:w-fit lg:rounded-xl lg:border">
-      <div className="flex flex-wrap items-center justify-center gap-2 max-sm:[&_button:not(:last-child)_svg]:hidden">
-        <span className="px-1 text-sm font-medium">选了 {chosen.length} 个</span>
-        <Button onClick={() => check(chosenIds)} disabled={running}>{running ? <LoaderCircle className="animate-spin" /> : <Gauge />}检测选中</Button>
-        <Button variant="outline" onClick={() => test(chosenIds)}><FlaskConical />去测试</Button>
-        <Button variant="outline" onClick={() => ignore(chosen)} disabled={busy}><EyeOff /><span className="hidden sm:inline">不再检测</span><span className="sm:hidden">忽略</span></Button>
-        <Button variant="ghost" size="icon" onClick={() => setSelected(new Set())} aria-label="取消选择"><X /></Button>
+      <div ref={tableRef} className="overflow-hidden rounded-md border bg-card">
+        {/* The table scrolls in its own box on large screens, so its header and scrollbar stay in reach. */}
+        <DataTable head={head} minWidth={0} className="lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto [&>table>thead_th]:sticky [&>table>thead_th]:top-0 [&>table>thead_th]:z-20 [&>table>thead_th]:bg-zinc-100 [&>table>thead_th:first-child]:z-30">
+          {shown.map(row => {
+            const { node } = row.status;
+            const open = expanded.has(node.id);
+            const checked = selected.has(node.id);
+            const shade = checked || open ? 'bg-zinc-100' : 'bg-card group-hover:bg-zinc-50';
+            return <Fragment key={node.id}>
+              <TR id={rowId(node.id)} className={cn('group cursor-pointer scroll-mt-8 hover:bg-zinc-50', (checked || open) && 'bg-zinc-100 hover:bg-zinc-100', row.info.state === 'removed' && 'text-muted-foreground')} onClick={() => { if (!window.getSelection()?.toString()) setExpanded(current => toggled(current, node.id)); }}>
+                <TD first className={shade}><div className="flex items-center gap-2">
+                  <label className="-my-1.5 -ml-3 cursor-pointer py-1.5 pl-3" onClick={event => event.stopPropagation()}><input type="checkbox" className="block size-3.5 accent-zinc-900" checked={checked} onChange={() => setSelected(current => toggled(current, node.id))} aria-label={`选择 ${node.name}`} /></label>
+                  <Dot tone={dotTone(row.info.state)} title={row.info.label} />
+                  <button type="button" aria-expanded={open} title={node.name} className="flex min-w-0 items-center gap-1 text-left font-medium"><span className="max-w-32 truncate sm:max-w-56">{node.name}</span><ChevronRight className={cn('size-3 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} /></button>
+                </div></TD>
+                {visible.map(column => <TD key={column.key} num={!column.text} className={column.key === 'graph' ? 'py-1' : ''}>{column.cell(row)}</TD>)}
+              </TR>
+              {open && <tr><td colSpan={visible.length + 1} className="p-0"><div className="sticky left-0" style={{ width: tableWidth || '100%' }}>
+                <NodeDetail status={row.status} info={row.info} range={range} smooth={smooth} alpha={alpha} oneRtt={oneRtt} running={running} busy={busy}
+                  onCheck={() => check([node.id])} onTest={() => test([node.id])} onExclude={() => exclude([node])} />
+              </div></td></tr>}
+            </Fragment>;
+          })}
+        </DataTable>
+        {!shown.length && <NoData>没有符合筛选条件的节点 <button type="button" className="underline" onClick={clearFilters}>清除筛选</button></NoData>}
       </div>
-    </div>}
+    </>}
+    <ExcludedNodesDialog open={excludedOpen} onClose={() => setExcludedOpen(false)} onRestored={reload} notify={notify} />
   </>;
 }
 
-function NodeRow({ row, technical, scaleMax, smooth, alpha, checked, open, onSelect, onToggle, children }) {
-  const { status, info, problem, entry, values } = row;
-  const { node } = status;
-  const graph = className => (entry ? <Sparkline avg={entry.avg} loss={entry.loss} scaleMax={scaleMax} smooth={smooth} alpha={alpha} className={className} /> : <div className={cn(className, 'rounded bg-muted/50')} />);
-  const note = info.state === 'ok' ? '' : [info.label, problem && info.reason, problem && lastedText(info)].filter(Boolean).join(' · ');
-  const latency = values.last == null ? <span className="text-muted-foreground">—</span>
-    : <><span className="font-medium tabular-nums">{fmtMs(values.last)} ms</span><span className={cn('ml-1.5 inline-block w-7 text-left text-xs', SPEED_TONES[speedWord(values.last)])}>{speedWord(values.last)}</span></>;
-  return <div id={rowId(node.id)} className="scroll-mt-4">
-    <div onClick={onToggle} className={cn('flex min-h-14 cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted/40 sm:px-4', open && 'bg-muted/30')}>
-      <label className="-my-2 -ml-3 shrink-0 cursor-pointer py-4 pl-3 sm:-ml-4 sm:pl-4" onClick={event => event.stopPropagation()}><input type="checkbox" className="block size-4 accent-zinc-900" checked={checked} onChange={onSelect} aria-label={`选择 ${node.name}`} /></label>
-      <button type="button" aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-        <Dot tone={dotTone(info.state)} />
-        <span className="min-w-0 flex-1">
-          <span className={cn('block truncate text-sm font-medium', info.state === 'removed' && 'text-muted-foreground')} title={node.name}>{node.name}</span>
-          {note && <span className={cn('block truncate text-xs', toneText(info.tone))} title={note}>{note}</span>}
-          {technical && <span className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] tabular-nums text-muted-foreground lg:hidden">{COLUMNS.slice(1).map(({ key, label }) => <span key={key}>{label} {cell(key, values)}</span>)}</span>}
-        </span>
-      </button>
-      {technical ? <div className="hidden shrink-0 text-right text-xs tabular-nums lg:flex">{COLUMNS.map(({ key }) => <span key={key}
-        className={cn('w-14', key === 'last' || key === 'avg' ? latencyTone(values[key]) : key === 'loss' && values.loss > 0 ? 'font-medium text-red-700' : 'text-muted-foreground')}>{cell(key, values)}</span>)}</div> : null}
-      <div className="w-14 shrink-0 sm:hidden">{graph('block h-6 w-full')}</div>
-      <div className={cn('w-[5.75rem] shrink-0 whitespace-nowrap text-right text-sm sm:w-28', technical && 'lg:hidden', values.last == null && 'max-sm:hidden')}>{latency}</div>
-      <div className={cn('hidden shrink-0 sm:block', technical ? 'w-44' : 'w-64')}>{graph('block h-8 w-full')}</div>
-      <ChevronRight className={cn('hidden size-4 shrink-0 text-muted-foreground transition-transform sm:block', open && 'rotate-90')} />
-    </div>
-    {open && children}
-  </div>;
+// Visible width of the table box, for the details of an open row; excludes a vertical scrollbar.
+function useWidth() {
+  const [element, setElement] = useState(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!element) return undefined;
+    const box = element.firstElementChild;
+    const observer = new ResizeObserver(() => setWidth(box.clientWidth));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [element]);
+  return [setElement, width];
 }
 
-const cell = (key, values) => (key === 'loss' ? fmtLoss(values.loss) : key === 'sent' ? values.sent ?? '-' : fmtMs(values[key]));
-
-// Everything only a technical reader looks for: totals, more filters, sorting and smoothing.
-function TechnicalTools({ rows, nodes, range, source, setSource, region, setRegion, extra, setExtra, sort, saveSort, smoothOn, chooseSmooth, alpha, chooseAlpha, scaleMax, oneRtt }) {
-  const unique = values => Array.from(new Set(values.filter(Boolean))).sort();
-  const active = rows.filter(row => !row.status.node.retired);
-  const sum = key => active.reduce((total, row) => total + (row.entry?.summary?.[key] || 0), 0);
-  const [sent, lost] = [sum('sent'), sum('lost')];
-  const current = active.map(row => row.values.last).filter(value => value != null);
-  const lossy = rows.filter(row => row.values.loss > 0).length;
-  const sortOptions = COLUMNS.flatMap(({ key, label }) => [[`${key}:asc`, `${label}从低到高`], [`${key}:desc`, `${label}从高到低`]]);
-  return <div className="mb-3 grid gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-sm">
-    <div className="flex flex-wrap items-center gap-2">
-      <Select className="min-w-28" value={source} onChange={setSource} aria-label="订阅"><option value="all">全部订阅</option>{unique(nodes.map(item => item.node.subscription)).map(name => <option key={name} value={name}>{name}</option>)}</Select>
-      <Select className="min-w-28" value={region} onChange={setRegion} aria-label="地区"><option value="all">全部地区</option>{unique(nodes.map(regionOf)).map(code => <option key={code} value={code}>{regionFlag(code)} {code}</option>)}</Select>
-      <Select className="min-w-28" value={extra} onChange={setExtra} aria-label="更多状态"><option value="all">更多状态</option><option value="loss">有丢包</option><option value="down">连不上</option><option value="blocked">可能被墙</option><option value="partial">有的地方连不上</option><option value="unstable">时好时坏</option><option value="pending">还没测</option><option value="removed">已不在订阅里</option></Select>
-      <Select className="min-w-36 lg:hidden" value={sort.key ? `${sort.key}:${sort.dir}` : ''} onChange={value => { const [key, dir] = value.split(':'); saveSort(key ? { key, dir } : NO_SORT); }} aria-label="排序"><option value="">有问题的在前</option>{sortOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</Select>
-      <label className="flex h-9 cursor-pointer items-center gap-2 px-1"><Switch checked={smoothOn} onCheckedChange={chooseSmooth} aria-label="平滑曲线" />平滑曲线<span className="text-xs text-muted-foreground">去掉偶尔的尖峰，看长期变化</span></label>
-      {smoothOn && <Segmented size="sm" value={alpha} onChange={chooseAlpha} options={ALPHAS} />}
-    </div>
-    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      {current.length > 0 && <span>当前平均 {Math.round(current.reduce((a, b) => a + b, 0) / current.length)} ms</span>}
-      {sent > 0 && <span>最近 {RANGES.find(([key]) => key === range)[1]}测了 {sent} 次，丢包 {((lost / sent) * 100).toFixed(lost && lost / sent < 0.1 ? 2 : 1)}%</span>}
-      {lossy > 0 && <button type="button" className="underline decoration-dotted underline-offset-2 hover:text-foreground" onClick={() => setExtra('loss')}>{lossy} 个节点有丢包</button>}
-      <span>小图满格 {scaleMax} ms，红色是丢包</span>
-      <span>{oneRtt ? '延迟是一次来回的时间' : '延迟包含建立连接的时间'}</span>
-    </div>
+function ColumnMenu({ columns, hidden, onChange }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = event => { if (event.type === 'keydown' ? event.key === 'Escape' : !box.current?.contains(event.target)) setOpen(false); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close); };
+  }, [open]);
+  const count = columns.filter(column => hidden.has(column.key)).length;
+  return <div ref={box} className="relative">
+    <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}><Columns3 />列{count > 0 && ` −${count}`}</Button>
+    {open && <div role="group" aria-label="显示的列" className="z-40 rounded-md border bg-popover p-2 shadow-lg max-sm:fixed max-sm:inset-x-3 max-sm:bottom-20 sm:absolute sm:right-0 sm:top-full sm:mt-1 sm:w-72">
+      <div className="grid grid-cols-2 gap-x-3">{columns.map(column => <label key={column.key} className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-accent"><input type="checkbox" className="size-3.5 shrink-0 accent-zinc-900" checked={!hidden.has(column.key)} onChange={() => onChange(toggled(hidden, column.key))} /><span className="truncate">{column.menu || column.label}</span></label>)}</div>
+      <Button size="sm" variant="ghost" className="mt-1" disabled={!count} onClick={() => onChange(new Set())}>全部显示</Button>
+    </div>}
   </div>;
 }

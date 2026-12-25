@@ -12,14 +12,14 @@ router.get('/', (req, res) => {
 
 router.get('/:id', (req, res) => {
   const item = (config.getConfig().imports || []).find(entry => entry.id === req.params.id);
-  if (!item) return res.status(404).json({ success: false, error: '找不到这组节点，可能已经删除了' });
+  if (!item) return res.status(404).json({ success: false, error: '导入组不存在' });
   return res.json({ success: true, import: item });
 });
 
 router.post('/preview', (req, res) => {
   const { content } = req.body;
   if (typeof content !== 'string' || !content.trim()) {
-    return res.status(400).json({ success: false, error: '请贴上节点链接或 Clash 配置' });
+    return res.status(400).json({ success: false, error: '内容为空，需要节点链接或 Clash 配置' });
   }
   const parsed = subscriptionService.parseContent(content);
   return res.json({
@@ -34,11 +34,11 @@ router.post('/preview', (req, res) => {
 router.post('/', async (req, res) => {
   const { name, content } = req.body;
   if (!name || typeof content !== 'string' || !content.trim()) {
-    return res.status(400).json({ success: false, error: '请填写名字和节点内容' });
+    return res.status(400).json({ success: false, error: '缺少名称或节点内容' });
   }
   const parsed = subscriptionService.parseContent(content);
   if (parsed.proxies.length === 0) {
-    return res.status(400).json({ success: false, error: '没有识别到能用的节点，请检查贴的内容' });
+    return res.status(400).json({ success: false, error: '未解析到有效节点' });
   }
   const item = config.addImport({ name: String(name).trim(), content, nodeCount: parsed.proxies.length });
   await schedulerService.rebuildNodes();
@@ -47,11 +47,11 @@ router.post('/', async (req, res) => {
 
 router.patch('/:id', async (req, res) => {
   const current = (config.getConfig().imports || []).find(entry => entry.id === req.params.id);
-  if (!current) return res.status(404).json({ success: false, error: '找不到这组节点，可能已经删除了' });
+  if (!current) return res.status(404).json({ success: false, error: '导入组不存在' });
   const updates = {};
   if (req.body.name !== undefined) {
     const name = String(req.body.name).trim();
-    if (!name) return res.status(400).json({ success: false, error: '请填写名字' });
+    if (!name) return res.status(400).json({ success: false, error: '名称不能为空' });
     updates.name = name;
   }
   if (req.body.enabled !== undefined) {
@@ -60,10 +60,10 @@ router.patch('/:id', async (req, res) => {
   let errors = [];
   if (req.body.content !== undefined) {
     const content = String(req.body.content);
-    if (!content.trim()) return res.status(400).json({ success: false, error: '请贴上节点链接或 Clash 配置' });
+    if (!content.trim()) return res.status(400).json({ success: false, error: '内容为空，需要节点链接或 Clash 配置' });
     const parsed = subscriptionService.parseContent(content);
     if (parsed.proxies.length === 0) {
-      return res.status(400).json({ success: false, error: '没有识别到能用的节点，请检查贴的内容' });
+      return res.status(400).json({ success: false, error: '未解析到有效节点' });
     }
     updates.content = content;
     updates.nodeCount = parsed.proxies.length;
@@ -76,7 +76,7 @@ router.patch('/:id', async (req, res) => {
 
 router.delete('/:id', async (req, res) => {
   if (!config.removeImport(req.params.id)) {
-    return res.status(404).json({ success: false, error: '找不到这组节点，可能已经删除了' });
+    return res.status(404).json({ success: false, error: '导入组不存在' });
   }
   await schedulerService.rebuildNodes();
   return res.json({ success: true });

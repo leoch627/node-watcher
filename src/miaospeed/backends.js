@@ -33,35 +33,6 @@ const cleanRegion = value => (REGIONS.includes(value) ? value : null);
 
 const cleanName = value => String(value || '').trim().slice(0, 40);
 
-// Connection errors reach the settings page as they are, so the common ones are put in plain words.
-// Anything unknown is passed through.
-const PLAIN_ERRORS = [
-  [/pinned fingerprint/, '对方的证书和保存的指纹对不上，可能换过证书'],
-  [/presented no certificate/, '对方没有出示证书'],
-  [/ECONNREFUSED/, '对方拒绝连接，服务没开或端口不对'],
-  [/ENOTFOUND|EAI_AGAIN/, '域名解析不了，检查地址有没有写错'],
-  [/ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|timed out/i, '对方没有反应，检查机器有没有开、防火墙有没有放行'],
-  [/ERR_TLS_CERT_ALTNAME_INVALID|does not match certificate/i, '证书上的域名和地址不一致'],
-  [/certificate has expired/i, '对方的证书过期了'],
-  [/self.signed|unable to (verify|get)/i, '对方的证书不受信任，请在「高级」里选择证书的检查方式'],
-  [/Unexpected server response: (\d+)/, '对方不接受这个地址（$1），检查端口和路径'],
-  [/binary not found/, '没有找到检测程序 miaospeed'],
-  [/did not listen on/, '检测程序没有启动成功'],
-  [/^exited with code (.*)$/, '检测程序意外退出（代码 $1），正在自动重启'],
-  [/^Invalid backend URL$/, '地址格式不正确'],
-  [/^只有 wss:\/\/ 后端有证书$/, '只有 wss:// 开头的地址才有证书'],
-  [/^需要后端的域名或 IP$/, '请先填写地址（域名或 IP）'],
-  [/^cannot reach the miaospeed backend: (.*)$/, '连不上：$1']
-];
-function plainError(message) {
-  const text = String(message || '');
-  for (const [pattern, plain] of PLAIN_ERRORS) {
-    const match = pattern.exec(text);
-    if (match) return plain.replace('$1', () => match[1]);
-  }
-  return text || null;
-}
-
 class BackendManager extends EventEmitter {
   constructor({ store = config, local = new LocalMiaospeed(), localName = process.env.LOCAL_PROBE_NAME || '本机' } = {}) {
     super();
@@ -110,13 +81,13 @@ class BackendManager extends EventEmitter {
     apply();
     if (this.store.saveConfig()) return;
     undo();
-    throw new Error('设置没有保存成功，请重试');
+    throw new Error('配置保存失败');
   }
 
   create({ name, type, url, token, buildToken, fingerprint, ca, clientCert, clientKey, servername, monitor, region } = {}) {
     const clean = cleanName(name);
-    if (!clean) throw new Error('请填写检测点的名字');
-    if (!['forward', 'reverse'].includes(type)) throw new Error('检测点类型不正确');
+    if (!clean) throw new Error('请填写探针名称');
+    if (!['forward', 'reverse'].includes(type)) throw new Error('探针类型不正确');
     const record = { id: `m-${crypto.randomBytes(4).toString('hex')}`, name: clean, type, enabled: true, monitor: monitor !== false, createdAt: new Date().toISOString(),
       ...(cleanRegion(region) ? { region } : {}) };
     if (type === 'forward') {
@@ -135,7 +106,7 @@ class BackendManager extends EventEmitter {
     let parsed;
     try { parsed = new URL(String(url || '').trim()); } catch (_) { throw new Error('地址格式不正确'); }
     if (!['ws:', 'wss:'].includes(parsed.protocol)) throw new Error('地址要以 ws:// 或 wss:// 开头');
-    if (!String(token || '')) throw new Error('请填写密码（token）');
+    if (!String(token || '')) throw new Error('请填写 token');
     const pinned = fingerprint ? normalizeFingerprint(fingerprint) : null;
     if (fingerprint && !pinned) throw new Error('证书指纹格式不正确（应为 64 位十六进制字符）');
     const tls = validateTls({ ca, clientCert, clientKey, servername });
@@ -223,7 +194,7 @@ class BackendManager extends EventEmitter {
       const settings = this.localSettings();
       const enabled = settings.enabled !== false;
       items.push({ id: LOCAL_ID, name: this.localName, type: 'local', enabled, monitor: settings.monitor !== false, region: cleanRegion(settings.region),
-        online: enabled ? status.ready : null, version: status.version, error: enabled ? plainError(status.error) : null,
+        online: enabled ? status.ready : null, version: status.version, error: enabled ? status.error : null,
         busy: 0, sessions: status.ready ? 1 : 0 });
     }
     for (const record of this.records()) {
@@ -261,7 +232,7 @@ class BackendManager extends EventEmitter {
       socket.close();
       Object.assign(state, { online: true });
     } catch (error) {
-      Object.assign(state, { online: false, error: plainError(error.message) });
+      Object.assign(state, { online: false, error: error.message });
     }
     const previous = this.forwardState.get(record.id)?.online;
     this.forwardState.set(record.id, { ...this.forwardState.get(record.id), ...state });
@@ -304,8 +275,8 @@ class BackendManager extends EventEmitter {
   // request: protocol.buildRequest arguments without id. Resolves { version, results }.
   async runTask(id, request, { onProgress, signal, timeoutMs } = {}) {
     if (id === LOCAL_ID) {
-      if (!this.localEnabled()) throw new Error(`检测点 ${this.localName} 已停用`);
-      if (!this.local.ready) throw new Error(`本机检测程序没在运行${this.local.error ? `：${plainError(this.local.error)}` : ''}`);
+      if (!this.localEnabled()) throw new Error(`探针 ${this.localName} 已停用`);
+      if (!this.local.ready) throw new Error(`本机 miaospeed 未就绪${this.local.error ? `：${this.local.error}` : ''}`);
       const socket = await connect(this.local.url);
       try {
         return await runOnSocket(socket, { token: this.local.token, request, onProgress, signal, timeoutMs });
@@ -314,8 +285,8 @@ class BackendManager extends EventEmitter {
       }
     }
     const record = this.find(id);
-    if (!record) throw new Error('找不到这个检测点');
-    if (record.enabled === false) throw new Error(`检测点 ${record.name} 已停用`);
+    if (!record) throw new Error('探针不存在');
+    if (record.enabled === false) throw new Error(`探针 ${record.name} 已停用`);
     if (record.type === 'forward') {
       const socket = await connect(record.url, tlsOptions(record));
       this.forwardState.set(id, { ...this.forwardState.get(id), online: true, error: null, checkedAt: new Date().toISOString() });
@@ -343,7 +314,7 @@ class BackendManager extends EventEmitter {
     }
     const record = this.find(id);
     if (!this.reverse.get(id)?.size) {
-      return Promise.reject(new Error(`检测点 ${record?.name || id} 未连接`));
+      return Promise.reject(new Error(`探针 ${record?.name || id} 未连接`));
     }
     return new Promise((resolve, reject) => {
       const queue = this.waiters.get(id) || [];
@@ -358,7 +329,7 @@ class BackendManager extends EventEmitter {
         grant: session => { settle(); session.busy = true; resolve(session); },
         fail: message => { settle(); reject(new Error(message)); }
       };
-      const timer = setTimeout(() => entry.fail(`检测点 ${record?.name || id} 正忙，等了太久`), ACQUIRE_TIMEOUT_MS);
+      const timer = setTimeout(() => entry.fail(`探针 ${record?.name || id} 忙，等待超时`), ACQUIRE_TIMEOUT_MS);
       const onAbort = () => entry.fail('cancelled');
       signal?.addEventListener('abort', onAbort, { once: true });
       queue.push(entry);
@@ -433,7 +404,7 @@ class BackendManager extends EventEmitter {
         this.lastSeen.set(record.id, new Date().toISOString());
         if (sessions.size === 0) {
           logger.warn(`miaospeed backend ${record.name} disconnected`);
-          for (const waiter of [...(this.waiters.get(record.id) || [])]) waiter.fail(`检测点 ${record.name} 已断开`);
+          for (const waiter of [...(this.waiters.get(record.id) || [])]) waiter.fail(`探针 ${record.name} 已断开`);
           this.emit('disconnect', { id: record.id, name: record.name });
         }
       });
@@ -453,4 +424,3 @@ module.exports = manager;
 module.exports.BackendManager = BackendManager;
 module.exports.LOCAL_ID = LOCAL_ID;
 module.exports.REVERSE_PREFIX = REVERSE_PREFIX;
-module.exports.plainError = plainError;

@@ -93,7 +93,7 @@ router.post('/mtls', (req, res) => {
     }
     res.json({ success: true, ...generateMtlsBundle({ hosts: list, name: String(name || 'miaospeed').slice(0, 40) }) });
   } catch (error) {
-    res.status(400).json({ success: false, error: backends.plainError(error.message) });
+    res.status(400).json({ success: false, error: error.message });
   }
 });
 
@@ -103,14 +103,14 @@ router.post('/peek-cert', async (req, res) => {
     const { url, servername } = req.body || {};
     res.json({ success: true, certificate: await peekCertificate(url, { servername: servername ? String(servername) : null }) });
   } catch (error) {
-    res.status(400).json({ success: false, error: backends.plainError(error.message) });
+    res.status(400).json({ success: false, error: error.message });
   }
 });
 
 router.patch('/:id', (req, res) => {
   try {
     const record = backends.update(req.params.id, req.body || {});
-    if (!record) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
+    if (!record) return res.status(404).json({ success: false, error: '探针不存在' });
     res.json({ success: true });
   } catch (error) {
     res.status(400).json({ success: false, error: error.message });
@@ -120,7 +120,7 @@ router.patch('/:id', (req, res) => {
 router.post('/:id/rotate', (req, res) => {
   try {
     const record = backends.rotateToken(req.params.id);
-    if (!record) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
+    if (!record) return res.status(404).json({ success: false, error: '探针不存在' });
     res.json({ success: true, backend: publicRecord(record), ...connectInfo(req, record) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -129,14 +129,14 @@ router.post('/:id/rotate', (req, res) => {
 
 router.post('/:id/check', async (req, res) => {
   const record = backends.find(req.params.id);
-  if (!record || record.type !== 'forward') return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
+  if (!record || record.type !== 'forward') return res.status(404).json({ success: false, error: '探针不存在' });
   const state = await backends.checkForward(record);
   res.json({ success: state.online, ...state, error: state.error || undefined });
 });
 
 router.delete('/:id', (req, res) => {
   try {
-    if (!backends.remove(req.params.id)) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
+    if (!backends.remove(req.params.id)) return res.status(404).json({ success: false, error: '探针不存在' });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }

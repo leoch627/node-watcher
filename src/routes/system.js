@@ -44,15 +44,15 @@ router.get('/config', (req, res) => {
 
 // Update monitoring settings. Every provided field is validated first; nothing is applied unless all are valid.
 const INTEGER_FIELDS = [
-  ['checkIntervalMinutes', 1, 1440, '检测间隔'],
+  ['checkIntervalMinutes', 1, 1440, '巡检周期（分钟）'],
   // miaospeed accepts per-request timeouts up to 10 s.
-  ['timeoutSeconds', 1, 10, '等待时间'],
+  ['timeoutSeconds', 1, 10, '超时（秒）'],
   ['retryAttempts', 0, 3, '重试次数'],
-  ['failureThreshold', 1, 10, '判定连不上的次数'],
-  ['recoveryThreshold', 1, 10, '判定恢复的次数'],
-  ['flapCount', 2, 10, '时好时坏的断开次数'],
-  ['flapWindowMinutes', 10, 1440, '时好时坏的统计时间'],
-  ['subscriptionRefreshMinutes', 1, 1440, '订阅更新间隔']
+  ['failureThreshold', 1, 10, '失败阈值'],
+  ['recoveryThreshold', 1, 10, '恢复阈值'],
+  ['flapCount', 2, 10, '抖动次数'],
+  ['flapWindowMinutes', 10, 1440, '抖动窗口（分钟）'],
+  ['subscriptionRefreshMinutes', 1, 1440, '订阅刷新间隔（分钟）']
 ];
 
 router.put('/monitoring', (req, res) => {
@@ -66,7 +66,7 @@ router.put('/monitoring', (req, res) => {
       if (!Number.isInteger(value) || value < min || value > max) {
         return res.status(400).json({
           success: false,
-          error: `${label}要填 ${min} 到 ${max} 之间的整数`
+          error: `${label}必须是 ${min}–${max} 的整数`
         });
       }
       updates[key] = value;
@@ -80,7 +80,7 @@ router.put('/monitoring', (req, res) => {
         if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
           return res.status(400).json({
             success: false,
-            error: '检测网址要以 http:// 或 https:// 开头'
+            error: '探测 URL 必须以 http:// 或 https:// 开头'
           });
         }
       }
@@ -89,15 +89,15 @@ router.put('/monitoring', (req, res) => {
 
     if (body.unifiedDelay !== undefined) {
       if (typeof body.unifiedDelay !== 'boolean') {
-        return res.status(400).json({ success: false, error: '延迟算法只能选开或关' });
+        return res.status(400).json({ success: false, error: '延迟口径（unifiedDelay）必须是布尔值' });
       }
       updates.unifiedDelay = body.unifiedDelay;
     }
 
-    for (const [key, label] of [['pruneRemovedNodes', '自动移除节点'], ['notifyRecovery', '恢复提醒'], ['flapDetection', '时好时坏判断']]) {
+    for (const [key, label] of [['pruneRemovedNodes', '自动删除已移出订阅的节点'], ['notifyRecovery', '恢复通知'], ['flapDetection', '抖动抑制']]) {
       if (body[key] === undefined) continue;
       if (typeof body[key] !== 'boolean') {
-        return res.status(400).json({ success: false, error: `${label}只能选开或关` });
+        return res.status(400).json({ success: false, error: `${label}必须是布尔值` });
       }
       updates[key] = body[key];
     }

@@ -4,7 +4,7 @@
 //   selected, setSelected          ids of the nodes ticked on the 节点 page
 //   reload()                       fetch everything again
 //   notify(text, isError)          short message in the corner
-//   go(page, section)              open a page, e.g. go('settings', 'places')
+//   go(page, section)              open a page, e.g. go('settings', 'probes')
 import { createContext, useContext } from 'react';
 
 export const AppContext = createContext(null);

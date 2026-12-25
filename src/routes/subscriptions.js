@@ -10,7 +10,7 @@ function parseRefreshMinutes(value) {
   if (value === null || value === '') return null;
   const minutes = Number(value);
   if (!Number.isInteger(minutes) || minutes < 0 || minutes > MAX_REFRESH_MINUTES) {
-    throw new RangeError(`更新间隔要填 0 到 ${MAX_REFRESH_MINUTES} 之间的整数（分钟）`);
+    throw new RangeError(`刷新间隔（分钟）必须是 0–${MAX_REFRESH_MINUTES} 的整数`);
   }
   return minutes;
 }
@@ -39,7 +39,7 @@ router.post('/', async (req, res) => {
     if (!name || !url) {
       return res.status(400).json({
         success: false,
-        error: '请填写名字和订阅链接'
+        error: '缺少名称或订阅 URL'
       });
     }
     let refreshMinutes;
@@ -81,7 +81,7 @@ router.patch('/:id', async (req, res) => {
     return res.status(400).json({ success: false, error: error.message });
   }
   if (!config.updateSubscription(req.params.id, updates)) {
-    return res.status(404).json({ success: false, error: '找不到这个订阅，可能已经删除了' });
+    return res.status(404).json({ success: false, error: '订阅不存在' });
   }
   await schedulerService.rebuildNodes();
   return res.json({ success: true });
@@ -90,12 +90,12 @@ router.patch('/:id', async (req, res) => {
 // Download one subscription now
 router.post('/:id/refresh', async (req, res) => {
   const subscription = (config.getConfig().subscriptions || []).find(item => item.id === req.params.id);
-  if (!subscription) return res.status(404).json({ success: false, error: '找不到这个订阅，可能已经删除了' });
+  if (!subscription) return res.status(404).json({ success: false, error: '订阅不存在' });
   if (subscription.enabled === false) return res.status(400).json({ success: false, error: '订阅已停用' });
   try {
     const status = await schedulerService.refreshSubscription(subscription.id);
     if (status && !status.ok) {
-      return res.status(502).json({ success: false, error: status.error || '更新失败', status });
+      return res.status(502).json({ success: false, error: status.error || '订阅拉取失败', status });
     }
     return res.json({ success: true, status });
   } catch (error) {
@@ -118,7 +118,7 @@ router.delete('/:id', async (req, res) => {
     } else {
       res.status(404).json({
         success: false,
-        error: '找不到这个订阅，可能已经删除了'
+        error: '订阅不存在'
       });
     }
   } catch (error) {

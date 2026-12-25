@@ -344,7 +344,7 @@ class SchedulerService {
       } else {
         // Nothing could probe: record nothing and alert on nothing.
         job.status = 'skipped';
-        job.error = job.probes.map(item => item.error).find(Boolean) || '没有可用的 miaospeed 后端';
+        job.error = job.probes.map(item => item.error).find(Boolean) || '没有可用的探针';
         logger.warn(`Health check skipped: ${job.error}`);
       }
     } catch (error) {
@@ -369,7 +369,7 @@ class SchedulerService {
     job.probes.push(entry);
     if (!monitor || probe.online === false || (probe.type === 'reverse' && !probe.online)) {
       entry.status = 'skipped';
-      entry.error = `后端 ${probe.name} 不在线`;
+      entry.error = `探针 ${probe.name} 不在线`;
       return;
     }
     const byId = new Map(nodes.map(node => [node.id, node]));
@@ -429,7 +429,7 @@ class SchedulerService {
     if (this.watching === emitter) return;
     this.watching = emitter;
     emitter.on('connect', probe => {
-      this.events.add({ category: 'probe', probeId: probe.id, probeName: probe.name, title: `后端 ${probe.name} 已连接` });
+      this.events.add({ category: 'probe', probeId: probe.id, probeName: probe.name, title: `探针 ${probe.name} 已连接` });
       clearTimeout(this.probeDownTimers.get(probe.id));
       this.probeDownTimers.delete(probe.id);
       if (this.probeAlerted.delete(probe.id)) {
@@ -445,7 +445,7 @@ class SchedulerService {
       timer.unref?.();
     });
     emitter.on('disconnect', probe => {
-      this.events.add({ category: 'probe', level: 'warning', probeId: probe.id, probeName: probe.name, title: `后端 ${probe.name} 断开连接` });
+      this.events.add({ category: 'probe', level: 'warning', probeId: probe.id, probeName: probe.name, title: `探针 ${probe.name} 断开连接` });
       const minutes = Math.max(1, Number(config.getConfig().monitoring?.checkIntervalMinutes || 5));
       const grace = Math.max(3 * 60000, 2 * minutes * 60000);
       clearTimeout(this.probeDownTimers.get(probe.id));
@@ -663,7 +663,7 @@ class SchedulerService {
       return job;
     };
     if (!probe) return fail('Unknown probe');
-    if (!probe.enabled || !probe.online) return fail(`后端 ${probe.name} 不在线`);
+    if (!probe.enabled || !probe.online) return fail(`探针 ${probe.name} 不在线`);
     this.executeMediaJob(job, target, selected, probe).catch(error => logger.error(`Media check crashed: ${error.message}`));
     return job;
   }

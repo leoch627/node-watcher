@@ -31,24 +31,24 @@ router.post('/', (req, res) => {
 
 router.get('/:id', (req, res) => {
   const job = deepTest.get(req.params.id);
-  if (!job) return res.status(404).json({ success: false, error: '找不到这次测试，可能已经删除了' });
+  if (!job) return res.status(404).json({ success: false, error: '测试任务不存在' });
   res.json({ success: true, job });
 });
 
 router.post('/:id/cancel', (req, res) => {
-  if (!deepTest.cancel(req.params.id)) return res.status(409).json({ success: false, error: '这次测试已经结束了' });
+  if (!deepTest.cancel(req.params.id)) return res.status(409).json({ success: false, error: '测试任务已结束' });
   res.json({ success: true });
 });
 
 router.delete('/:id', (req, res) => {
-  if (!deepTest.remove(req.params.id)) return res.status(404).json({ success: false, error: '找不到这次测试，可能已经删除了' });
+  if (!deepTest.remove(req.params.id)) return res.status(404).json({ success: false, error: '测试任务不存在' });
   res.json({ success: true });
 });
 
 router.get('/:id/report.png', async (req, res, next) => {
   try {
     const job = deepTest.get(req.params.id);
-    if (!job) return res.status(404).json({ success: false, error: '找不到这次测试，可能已经删除了' });
+    if (!job) return res.status(404).json({ success: false, error: '测试任务不存在' });
     const sort = ['speed', 'rtt', 'http'].includes(req.query.sort) ? req.query.sort : null;
     const png = await deepReport.render(job, { appVersion: version, sort });
     const name = `node-watcher-${job.preset}-${job.startedAt.slice(0, 19).replace(/[:T]/g, '')}.png`;

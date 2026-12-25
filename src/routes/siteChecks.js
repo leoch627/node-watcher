@@ -2,7 +2,7 @@ const express = require('express');
 const siteMonitor = require('../services/siteMonitor');
 
 const router = express.Router();
-const wording = error => (error.message === 'Could not save configuration' ? '设置没有保存成功，请检查磁盘空间和文件权限' : error.message);
+const wording = error => (error.message === 'Could not save configuration' ? '配置写入失败，请检查磁盘空间和文件权限' : error.message);
 
 router.get('/', (req, res) => {
   res.json({ success: true, sites: siteMonitor.list() });
@@ -22,7 +22,7 @@ router.post('/', (req, res) => {
 router.patch('/:id', (req, res) => {
   try {
     const site = siteMonitor.update(req.params.id, req.body);
-    if (!site) return res.status(404).json({ success: false, error: '找不到这个网站，可能已经删除了' });
+    if (!site) return res.status(404).json({ success: false, error: '网站监控项不存在' });
     res.json({ success: true, site });
   } catch (error) {
     res.status(400).json({ success: false, error: wording(error) });
@@ -31,7 +31,7 @@ router.patch('/:id', (req, res) => {
 
 router.delete('/:id', (req, res) => {
   try {
-    if (!siteMonitor.remove(req.params.id)) return res.status(404).json({ success: false, error: '找不到这个网站，可能已经删除了' });
+    if (!siteMonitor.remove(req.params.id)) return res.status(404).json({ success: false, error: '网站监控项不存在' });
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ success: false, error: wording(error) });

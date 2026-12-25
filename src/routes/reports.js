@@ -10,7 +10,7 @@ router.get('/latest.png', async (req, res, next) => {
   try {
     const id = String(req.query.probe || registry.defaultProbeId());
     const monitor = registry.monitorFor(id);
-    if (!monitor) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删除了' });
+    if (!monitor) return res.status(404).json({ success: false, error: '探针不存在' });
     const probeName = registry.list().length > 1 ? registry.list().find(item => item.id === id)?.name : null;
     const png = await reportService.render(monitor.getPublicStats().filter(item => !item.node.retired), {
       probeName, columns: schedulerService.unlockSettings().scripts, appVersion: version
