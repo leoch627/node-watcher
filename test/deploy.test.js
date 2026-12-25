@@ -57,7 +57,7 @@ if (command === 'curl' || command === 'wget') {
   if (process.env.MOCK_DOWNLOAD_FAIL) process.exit(1);
   const destination = args[args.indexOf(command === 'curl' ? '-o' : '-O') + 1];
   const source = fs.readFileSync(process.env.MOCK_SOURCE);
-  if (url === 'https://ghfast.top/https://raw.githubusercontent.com/docker/docker-install/master/install.sh') fs.writeFileSync(destination, '#!/bin/sh\\nmock-install\\n');
+  if (url === 'https://gh-proxy.com/https://raw.githubusercontent.com/docker/docker-install/master/install.sh') fs.writeFileSync(destination, '#!/bin/sh\\nmock-install\\n');
   else if (url.includes('/AirportR/miaospeed/releases/download/') && process.env.MOCK_MIAOSPEED_ARCHIVE) fs.copyFileSync(process.env.MOCK_MIAOSPEED_ARCHIVE, destination);
   else if (url.endsWith('.sha256')) fs.writeFileSync(destination, process.env.MOCK_BAD_CHECKSUM ? '0'.repeat(64) : crypto.createHash('sha256').update(source).digest('hex'));
   else fs.writeFileSync(destination, source);
@@ -389,7 +389,7 @@ test('missing Compose installs the matching verified binary for both architectur
     const deployment = createDeployment(context);
     const result = deployment.run({ MOCK_NO_COMPOSE: '1', MOCK_ARCH: arch });
     assert.equal(result.status, 0, result.stderr);
-    assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === `https://ghfast.top/https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-${asset}`));
+    assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === `https://gh-proxy.com/https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-${asset}`));
     assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === `https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-${asset}.sha256`));
     assert.ok(deployment.systemCalls().some(args => args[0] === 'install'));
   }
@@ -397,7 +397,8 @@ test('missing Compose installs the matching verified binary for both architectur
 
 test('GitHub downloads use the mirror only for mainland China or an unknown country', context => {
   const file = 'https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-aarch64';
-  const mirrored = `https://ghfast.top/${file}`;
+  const mirrored = `https://gh-proxy.com/${file}`;
+  const second = `https://ghproxy.net/${file}`;
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'node-watcher-mirror-'));
   context.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
   const callsFile = path.join(temporary, 'calls');
@@ -408,7 +409,7 @@ test('GitHub downloads use the mirror only for mainland China or an unknown coun
     [{ MOCK_COUNTRY: 'HK' }, [file, `${file}.sha256`]],
     [{ MOCK_COUNTRY_FALLBACK: 'JP' }, [file, `${file}.sha256`]],
     [{}, [mirrored, `${file}.sha256`]],
-    [{ MOCK_COUNTRY: 'CN', MOCK_MIRROR_FAIL: '1' }, [mirrored, file, `${file}.sha256`]],
+    [{ MOCK_COUNTRY: 'CN', MOCK_MIRROR_FAIL: '1' }, [mirrored, second, file, `${file}.sha256`]],
     [{ MOCK_COUNTRY: 'CN', MOCK_DIRECT_FAIL: '1' }, [mirrored, `${file}.sha256`, `${mirrored}.sha256`]],
     [{ MOCK_COUNTRY: 'CN', GH_PROXY: 'none' }, [file, `${file}.sha256`]],
     [{ MOCK_COUNTRY: 'US', GH_PROXY: 'https://mirror.example' }, [`https://mirror.example/${file}`, `${file}.sha256`]]
@@ -421,7 +422,7 @@ curl() {
   case "$url" in
     *cdn-cgi/trace) [[ -n "\${MOCK_COUNTRY:-}" ]] || return 7; printf 'ip=x\\nloc=%s\\n' "$MOCK_COUNTRY" ;;
     https://ipinfo.io/country) [[ -n "\${MOCK_COUNTRY_FALLBACK:-}" ]] || return 7; printf '%s\\n' "$MOCK_COUNTRY_FALLBACK" ;;
-    https://ghfast.top/*) [[ -z "\${MOCK_MIRROR_FAIL:-}" ]] ;;
+    https://gh-proxy.com/*|https://ghproxy.net/*) [[ -z "\${MOCK_MIRROR_FAIL:-}" ]] ;;
     https://github.com/*) [[ -z "\${MOCK_DIRECT_FAIL:-}" ]] ;;
   esac
 }
@@ -438,14 +439,14 @@ download_checksum '${file}.sha256' /dev/null || exit 1`],
 });
 
 test('setup:bin picks the mirror from the environment or the country', async () => {
-  const { githubMirror } = require('../scripts/setup-binaries');
+  const { githubMirrors } = require('../scripts/setup-binaries');
   const lookup = answers => async url => { const body = answers[url.includes('ipinfo') ? 1 : 0]; if (!body) throw new Error('offline'); return body; };
-  assert.equal(await githubMirror({}, lookup(['ip=1\nloc=CN\ntls=x'])), 'https://ghfast.top/');
-  assert.equal(await githubMirror({}, lookup(['loc=HK\n'])), '');
-  assert.equal(await githubMirror({}, lookup([null, 'CN\n'])), 'https://ghfast.top/');
-  assert.equal(await githubMirror({}, lookup([])), '');
-  assert.equal(await githubMirror({ GITHUB_MIRROR: 'https://m.example' }, lookup(['loc=US'])), 'https://m.example/');
-  assert.equal(await githubMirror({ GITHUB_MIRROR: 'none' }, lookup(['loc=CN'])), '');
+  assert.deepEqual(await githubMirrors({}, lookup(['ip=1\nloc=CN\ntls=x'])), ['https://gh-proxy.com/', 'https://ghproxy.net/']);
+  assert.deepEqual(await githubMirrors({}, lookup(['loc=HK\n'])), []);
+  assert.deepEqual(await githubMirrors({}, lookup([null, 'CN\n'])), ['https://gh-proxy.com/', 'https://ghproxy.net/']);
+  assert.deepEqual(await githubMirrors({}, lookup([])), []);
+  assert.deepEqual(await githubMirrors({ GITHUB_MIRROR: 'https://m.example' }, lookup(['loc=US'])), ['https://m.example/']);
+  assert.deepEqual(await githubMirrors({ GITHUB_MIRROR: 'none' }, lookup(['loc=CN'])), []);
 });
 
 test('Compose installation rejects bad checksums and disabled installation', context => {
@@ -467,7 +468,7 @@ test('missing Docker is bootstrapped using official installer or native distro p
     assert.ok(deployment.systemCalls().some(args => args[0] === (packageManager || 'mock-install')));
     if (!packageManager) {
       assert.ok(deployment.systemCalls().some(args => args[0] === 'installer-source' && args[1] === 'https://mirrors.tuna.tsinghua.edu.cn/docker-ce'));
-      assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === 'https://ghfast.top/https://raw.githubusercontent.com/docker/docker-install/master/install.sh'));
+      assert.ok(deployment.systemCalls().some(args => args[0] === 'curl' && args.at(-1) === 'https://gh-proxy.com/https://raw.githubusercontent.com/docker/docker-install/master/install.sh'));
     }
     assert.ok(deployment.systemCalls().some(args => args[0] === 'rc-service' && args.includes('start')));
   }
@@ -792,7 +793,7 @@ test('probe --mode binary installs the verified release and a systemd service wi
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(deployment.calls(), [], 'binary mode never touches Docker');
   assert.ok(deployment.systemCalls().some(args => args[0] === 'curl'
-    && args.at(-1) === 'https://ghfast.top/https://github.com/AirportR/miaospeed/releases/download/4.7.8/miaospeed-linux-arm64-4.7.8.tar.gz'));
+    && args.at(-1) === 'https://gh-proxy.com/https://github.com/AirportR/miaospeed/releases/download/4.7.8/miaospeed-linux-arm64-4.7.8.tar.gz'));
   assert.equal(fs.readFileSync(deployment.miaospeedBinary, 'utf8'), '#!/bin/sh\necho mock miaospeed\n');
   assert.equal(fs.statSync(deployment.miaospeedBinary).mode & 0o777, 0o755);
   const config = deployment.config();

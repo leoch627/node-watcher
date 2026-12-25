@@ -113,7 +113,7 @@ DNS 验证的 API 凭据不要写在命令行里：先 export 对应的 acme.sh 
       bash node-watcher.sh probe --connect 'wss://monitor.example.com/miaospeed/reverse/m-1a2b3c4d' --token '…'
       bash node-watcher.sh probe --mode binary --connect 'wss://monitor.example.com/miaospeed/reverse/m-1a2b3c4d' --token '…'
 主控支持 Linux x86_64 / ARM64；探针 Docker 方式另支持 ARMv7 / x86，二进制方式另支持 ARMv6 / RISC-V 64；缺少依赖时自动安装，需要 root 或 sudo。
-GitHub 下载：检测到中国大陆 IP（或无法判断）时先走 ghfast.top 镜像，失败再直连；其他地区直连。
+GitHub 下载：检测到中国大陆 IP（或无法判断）时先走 gh-proxy.com 镜像，失败再直连；其他地区直连。
 可用 GH_PROXY=https://其他镜像/ 指定镜像，GH_PROXY=none 强制直连。
 默认国内加速：Docker CE 使用清华源，镜像使用毫秒镜像 1ms.run。
 HELP
@@ -479,10 +479,10 @@ install_packages() {
   fi
 }
 
-# GitHub downloads: machines in mainland China use the ghfast.top mirror, others connect directly.
+# GitHub downloads: machines in mainland China use a mirror, others connect directly.
 # GH_PROXY=<prefix> forces a mirror, GH_PROXY=none forces direct connections.
 github_route=''
-github_mirror=https://ghfast.top/
+github_mirrors=(https://gh-proxy.com/ https://ghproxy.net/)
 
 fetch_text() {
   if command -v curl >/dev/null 2>&1; then
@@ -497,7 +497,7 @@ detect_github_route() {
   [[ -z "$github_route" ]] || return 0
   case "${GH_PROXY:-}" in
     none) github_route=direct; return 0 ;;
-    ?*) github_mirror="${GH_PROXY%/}/"; github_route=mirror; return 0 ;;
+    ?*) github_mirrors=("${GH_PROXY%/}/"); github_route=mirror; return 0 ;;
   esac
   country=$(fetch_text https://www.cloudflare.com/cdn-cgi/trace | awk -F= '$1 == "loc" { print $2; exit }') || country=''
   if [[ ! "$country" =~ ^[A-Z]{2}$ ]]; then
@@ -517,11 +517,14 @@ fetch_file() {
 }
 
 download() {
+  local mirror
   case "$1" in
     https://github.com/*|https://raw.githubusercontent.com/*)
       detect_github_route
       if [[ "$github_route" == mirror ]]; then
-        fetch_file "${github_mirror}$1" "$2" && return 0
+        for mirror in "${github_mirrors[@]}"; do
+          fetch_file "${mirror}$1" "$2" 15 1 && return 0
+        done
         printf 'GitHub 镜像下载失败，改为直连重试……\n' >&2
       fi
       ;;
@@ -531,11 +534,15 @@ download() {
 
 # Checksums come straight from GitHub when reachable, so a mirror cannot alter both file and hash.
 download_checksum() {
+  local mirror
   detect_github_route
   fetch_file "$1" "$2" 8 0 20 && return 0
   [[ "$github_route" == mirror ]] || return 1
   warn '直连 GitHub 获取校验文件失败，改用镜像获取。'
-  fetch_file "${github_mirror}$1" "$2"
+  for mirror in "${github_mirrors[@]}"; do
+    fetch_file "${mirror}$1" "$2" 15 1 && return 0
+  done
+  return 1
 }
 
 hub_mirror_loaded=true
@@ -654,7 +661,7 @@ prepare_docker() {
       install_packages docker docker-compose
     else
       download_dir=$(mktemp -d "${TMPDIR:-/tmp}/node-watcher.XXXXXX")
-      download https://raw.githubusercontent.com/docker/docker-install/master/install.sh "$download_dir/install-docker.sh" || fail 'Docker 安装脚本下载失败，请检查 GitHub 或 ghfast.top 的连接。'
+      download https://raw.githubusercontent.com/docker/docker-install/master/install.sh "$download_dir/install-docker.sh" || fail 'Docker 安装脚本下载失败，请检查 GitHub 或 gh-proxy.com 的连接。'
       DOWNLOAD_URL=https://mirrors.tuna.tsinghua.edu.cn/docker-ce sh "$download_dir/install-docker.sh" || fail 'Docker 自动安装失败，请检查系统版本、清华软件源及网络，或手动安装 Docker 后重试。'
     fi
   fi
@@ -1472,7 +1479,7 @@ install_miaospeed_binary() {
   url="https://github.com/AirportR/miaospeed/releases/download/${miaospeed_version}/miaospeed-${target}-${miaospeed_version}.tar.gz"
   printf '正在下载 miaospeed %s（%s）……\n' "$miaospeed_version" "$target"
   rm -f -- "$archive"
-  download "$url" "$archive" || fail 'miaospeed 下载失败，请检查 GitHub 或 ghfast.top 的连接后重试，或改用 Docker 方式（--mode docker）。'
+  download "$url" "$archive" || fail 'miaospeed 下载失败，请检查 GitHub 或 gh-proxy.com 的连接后重试，或改用 Docker 方式（--mode docker）。'
   actual=$(openssl dgst -sha256 "$archive" | awk '{print $NF}')
   if [[ "$actual" != "$expected" ]]; then
     rm -f -- "$archive"

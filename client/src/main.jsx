@@ -80,11 +80,19 @@ function BackendState({ backend }) {
 }
 
 function ConnectDetails({ info, notify }) {
+  const [source, setSource] = useState('panel');
+  const github = source === 'github';
   return <div className="grid gap-4">
     <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">token 只显示这一次。每台机器运行一个 miaospeed，主动连接主控，自身不需要开放端口；丢失 token 后可重置。</div>
     {!info.secure && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">当前地址是不加密的 ws://，测试任务里包含节点密码，只建议在局域网使用。公网请让主控通过 HTTPS 访问（域名 + Let's Encrypt 证书），或设置 MIAOSPEED_PUBLIC_URL=wss://你的域名。</div>}
-    <CopyField label="一键部署 · Docker（推荐，自动安装 Docker；需要 root）" value={info.script} notify={notify} />
-    <CopyField label="一键部署 · 二进制（systemd 服务，不装 Docker，适合树莓派 / 小内存机器；需要 root）" value={info.scriptBinary} notify={notify} />
+    <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">安装脚本来源
+      <select className="h-9 rounded-md border bg-background px-2 text-sm text-foreground" value={source} onChange={event => setSource(event.target.value)}>
+        <option value="panel">本面板（推荐，下载失败才用 GitHub）</option>
+        <option value="github">GitHub（国内 IP 自动走镜像）</option>
+      </select>
+    </label>
+    <CopyField label="一键部署 · Docker（推荐，自动安装 Docker；需要 root）" value={github ? info.scriptGithub : info.script} notify={notify} />
+    <CopyField label="一键部署 · 二进制（systemd 服务，不装 Docker，适合树莓派 / 小内存机器；需要 root）" value={github ? info.scriptBinaryGithub : info.scriptBinary} notify={notify} />
     <CopyField label="Docker（支持 amd64 / arm64 / 树莓派 armv7）" value={info.docker} notify={notify} />
     <CopyField label="Linux / macOS 二进制" value={info.binary} notify={notify} />
     <CopyField label="Windows" value={info.windows} notify={notify} />

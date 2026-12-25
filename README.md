@@ -28,13 +28,13 @@ Node Watcher 是 [miaospeed](https://github.com/AirportR/miaospeed) 的控制面
 复制以下一行运行，然后按菜单提示操作即可，无需克隆仓库或预先安装 Node.js、Docker、Compose。使用 root 运行；普通用户下载后运行脚本时会自动调用 sudo：
 
 ```bash
-wget -N https://ghfast.top/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh && bash node-watcher.sh
+wget -N https://gh-proxy.com/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh && bash node-watcher.sh
 ```
 
 只有 curl 时也可以直接复制运行：
 
 ```bash
-curl -fL https://ghfast.top/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh -o node-watcher.sh && bash node-watcher.sh
+curl -fL https://gh-proxy.com/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh -o node-watcher.sh && bash node-watcher.sh
 ```
 
 在终端中不带参数运行时，脚本显示当前安装状态和菜单：
@@ -121,7 +121,7 @@ bash node-watcher.sh --domain nw.example.com --acme dns --dns-provider ali
 
 | 用途 | 默认地址 |
 | --- | --- |
-| GitHub 脚本、Compose 二进制及 SHA256 文件 | 中国大陆 IP（或无法判断地区）先走 `https://ghfast.top/`，失败再直连；其他地区直连。校验文件优先直连 |
+| GitHub 脚本、Compose 二进制及 SHA256 文件 | 中国大陆 IP（或无法判断地区）依次尝试 `https://gh-proxy.com/`、`https://ghproxy.net/`，失败再直连；其他地区直连。校验文件优先直连 |
 | Docker CE 软件包安装源 | `https://mirrors.tuna.tsinghua.edu.cn/docker-ce` |
 | Docker Hub 镜像加速 | 毫秒镜像 `https://docker.1ms.run` |
 | Node Watcher 预编译镜像 | `ghcr.1ms.run/leoch627/node-watcher:latest` |
@@ -555,11 +555,13 @@ docker compose ps
 - **Docker（默认）**：自动安装 Docker，运行官方镜像 `airportr/miaospeed:4.7.8`（amd64 / arm64 / armv7，包括 32 位 Raspberry Pi OS）。
 - **二进制（`--mode binary`）**：不装 Docker，下载对应架构的 miaospeed 官方发布版（校验 SHA-256）并注册为 systemd 服务（Alpine 为 OpenRC），开机自启；进程崩溃后 5 秒自动拉起，5 分钟内连续失败 5 次就停止拉起，留给你手动检查（`systemctl status miaospeed`、`journalctl -u miaospeed -n 50`，处理后 `systemctl reset-failed miaospeed && systemctl start miaospeed`）。主控暂时离线不算失败：miaospeed 会自己重连。
 
+面板「添加后端」里给出的命令默认从面板下载 `node-watcher.sh`（`/install/node-watcher.sh`，用命令里的 SHA256 校验），机器不需要先连 GitHub；面板下载失败才改用 GitHub，也可以在界面上直接选 GitHub。二进制方式和安装 Docker 时，程序本身仍从 GitHub 或镜像下载。手动执行时：
+
 ```bash
 # Docker
-wget -N https://ghfast.top/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh && bash node-watcher.sh probe --connect 'wss://nw.example.com/miaospeed/reverse/<ID>' --token '<token>'
+wget -N https://gh-proxy.com/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh && bash node-watcher.sh probe --connect 'wss://nw.example.com/miaospeed/reverse/<ID>' --token '<token>'
 # 二进制 + systemd
-wget -N https://ghfast.top/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh && bash node-watcher.sh probe --mode binary --connect 'wss://nw.example.com/miaospeed/reverse/<ID>' --token '<token>'
+wget -N https://gh-proxy.com/https://raw.githubusercontent.com/leoch627/node-watcher/main/node-watcher.sh && bash node-watcher.sh probe --mode binary --connect 'wss://nw.example.com/miaospeed/reverse/<ID>' --token '<token>'
 ```
 
 也可以运行 `bash node-watcher.sh` 后在菜单中选「部署探针」，按提示选择部署方式并粘贴地址和 token。已有 Docker 时也可以直接：
@@ -677,7 +679,7 @@ CA 私钥不会保存，需要更换时重新生成一套。也可以粘贴已�
 | `MIAOSPEED_MMDB` | 无 | 本地 GeoIP 数据库（MaxMind 格式，如 DB-IP Lite / GeoLite2 的 City 与 ASN，逗号分隔）；未设置时拓扑分析在线查询 |
 | `MIAOSPEED_PUBLIC_URL` | 按访问面板的地址推断 | 反向后端连接主控使用的地址，如 `wss://monitor.example.com` |
 | `MIAOSPEED_IMAGE` | `airportr/miaospeed:4.7.8` | 面板生成的 Docker 部署命令使用的镜像 |
-| `PROBE_SCRIPT_URL` | ghfast.top 加速的 `node-watcher.sh` 地址 | 面板生成的探针一键部署命令使用的脚本地址 |
+| `PROBE_SCRIPT_URL` | 空 | 面板生成的探针一键部署命令使用的脚本地址；留空时由面板自己提供脚本，下载失败再用 GitHub |
 | `HTTPS_PORT` | 无（不启用 HTTPS） | 内置 HTTPS 监听端口；一键脚本使用 `3443` 并映射到宿主机 443 |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | `data/tls/fullchain.pem` / `data/tls/key.pem` | 证书与私钥（PEM）；文件出现后 HTTPS 自动启动，更新后自动重新加载 |
 | `ACME_WEBROOT` | `data/acme` | 在 HTTP 端口的 `/.well-known/acme-challenge/` 下提供，用于 Let's Encrypt HTTP-01 验证 |
@@ -771,7 +773,7 @@ npm run setup:bin   # 下载本平台的 miaospeed 到 ./bin 并校验 SHA-256
 cp .env.example .env
 ```
 
-`npm run setup:bin` 支持 Linux（x86_64、arm64、树莓派 armv6 / armv7 等）、macOS、FreeBSD 和 Windows（解压依赖系统自带的 `tar`，Windows 10 及以上已内置）；检测到中国大陆 IP 时自动使用 ghfast.top，可用 `GITHUB_MIRROR` 指定其他镜像或设为 `none` 关闭，也可通过 `HTTPS_PROXY` 使用代理。已有 miaospeed 时也可以用 `MIAOSPEED_BIN` 指定路径。Windows PowerShell 中复制配置用 `Copy-Item .env.example .env`。
+`npm run setup:bin` 支持 Linux（x86_64、arm64、树莓派 armv6 / armv7 等）、macOS、FreeBSD 和 Windows（解压依赖系统自带的 `tar`，Windows 10 及以上已内置）；检测到中国大陆 IP 时自动使用 gh-proxy.com，可用 `GITHUB_MIRROR` 指定其他镜像或设为 `none` 关闭，也可通过 `HTTPS_PROXY` 使用代理。已有 miaospeed 时也可以用 `MIAOSPEED_BIN` 指定路径。Windows PowerShell 中复制配置用 `Copy-Item .env.example .env`。
 
 编辑 `.env`，设置 `NODE_ENV=development`、`AUTH_PASSWORD` 和 `AUTH_SESSION_SECRET`。
 
