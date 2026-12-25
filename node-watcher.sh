@@ -484,11 +484,22 @@ install_packages() {
 github_route=''
 github_mirrors=(https://gh-proxy.com/ https://ghproxy.net/)
 
+# run_wget TRIES ARGS...: BusyBox wget has no -t (tries), so only GNU wget gets it.
+run_wget() {
+  local tries="$1"
+  shift
+  if [[ "$(wget --version 2>/dev/null)" == *'GNU Wget'* ]]; then
+    wget -t "$tries" "$@"
+  else
+    wget "$@"
+  fi
+}
+
 fetch_text() {
   if command -v curl >/dev/null 2>&1; then
     curl -fsS --connect-timeout 4 --max-time 4 "$1" 2>/dev/null
   else
-    wget -qO- -T 4 -t 1 "$1" 2>/dev/null
+    run_wget 1 -qO- -T 4 "$1" 2>/dev/null
   fi
 }
 
@@ -512,7 +523,7 @@ fetch_file() {
   if command -v curl >/dev/null 2>&1; then
     curl -fL --retry "$retries" --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1"
   else
-    wget -T "$connect_timeout" -t "$((retries + 1))" -O "$2" "$1"
+    run_wget "$((retries + 1))" -T "$connect_timeout" -O "$2" "$1"
   fi
 }
 
