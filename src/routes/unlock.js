@@ -14,13 +14,13 @@ router.put('/', (req, res) => {
   const body = req.body || {};
   const chosen = Array.isArray(body.scripts) ? [...new Set(body.scripts.map(String))] : null;
   if (chosen && chosen.some(id => !scripts.meta(id))) {
-    return res.status(400).json({ success: false, error: 'Unknown script id' });
+    return res.status(400).json({ success: false, error: '选中的解锁项目里有不认识的，请刷新页面再试' });
   }
-  if (chosen && chosen.length > 30) return res.status(400).json({ success: false, error: 'Choose at most 30 scripts' });
+  if (chosen && chosen.length > 30) return res.status(400).json({ success: false, error: '最多选 30 个解锁项目' });
   // Scheduled unlock check every N hours (0 = off).
   const scheduleHours = body.scheduleHours === undefined ? undefined : Number(body.scheduleHours);
   if (scheduleHours !== undefined && (!Number.isInteger(scheduleHours) || scheduleHours < 0 || scheduleHours > 720)) {
-    return res.status(400).json({ success: false, error: 'Schedule must be an integer between 0 and 720 hours' });
+    return res.status(400).json({ success: false, error: '自动测试的间隔要填 0 到 720 之间的整数（小时）' });
   }
   const cfg = config.getConfig();
   cfg.unlock = {
@@ -29,7 +29,7 @@ router.put('/', (req, res) => {
     ...(typeof body.regional === 'boolean' ? { regional: body.regional } : {}),
     ...(scheduleHours !== undefined ? { scheduleHours } : {})
   };
-  if (!config.updateConfig(cfg)) return res.status(500).json({ success: false, error: 'Could not save configuration' });
+  if (!config.updateConfig(cfg)) return res.status(500).json({ success: false, error: '设置没有保存成功，请检查磁盘空间和文件权限' });
   res.json({ success: true, settings: schedulerService.unlockSettings() });
 });
 

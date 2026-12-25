@@ -37,7 +37,7 @@ function summarize(statuses) {
 router.get('/', (req, res) => {
   try {
     const probe = probeFrom(req);
-    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    if (!probe) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删除了' });
     const status = withProbes(probe.monitor.getAllStatus());
     res.json({
       success: true,
@@ -57,7 +57,7 @@ router.get('/', (req, res) => {
 router.get('/public', (req, res) => {
   try {
     const probe = probeFrom(req);
-    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    if (!probe) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删除了' });
     const stats = withProbes(probe.monitor.getPublicStats());
     res.json({
       success: true,
@@ -79,7 +79,7 @@ const latencyHours = req => Math.max(1, Math.min(168, Number(req.query.hours) ||
 router.get('/latency', (req, res) => {
   try {
     const probe = probeFrom(req);
-    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    if (!probe) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删除了' });
     const hours = latencyHours(req);
     const now = Date.now();
     const nodes = {};
@@ -113,9 +113,9 @@ router.get('/latency', (req, res) => {
 router.get('/:id/latency', (req, res) => {
   try {
     const probe = probeFrom(req);
-    if (!probe) return res.status(404).json({ success: false, error: 'Probe not found' });
+    if (!probe) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删除了' });
     const status = probe.monitor.getNodeStatus(req.params.id);
-    if (!status) return res.status(404).json({ success: false, error: 'Node not found' });
+    if (!status) return res.status(404).json({ success: false, error: '找不到这个节点，可能已经不在订阅里了' });
     res.json({
       success: true,
       probe: { id: probe.id, name: probe.name },
@@ -202,7 +202,7 @@ router.post('/batch-exclude', async (req, res) => {
   try {
     const ids = Array.isArray(req.body?.nodeIds) ? req.body.nodeIds.map(String).filter(Boolean) : [];
     if (ids.length === 0) {
-      return res.status(400).json({ success: false, error: 'nodeIds array is required' });
+      return res.status(400).json({ success: false, error: '请先选择节点' });
     }
     for (const id of ids) {
       config.addNodeExclusion(id, findNodeLabel(id));
@@ -231,7 +231,7 @@ router.delete('/excluded', async (req, res) => {
 router.delete('/excluded/:id', async (req, res) => {
   try {
     if (!config.removeNodeExclusion(req.params.id)) {
-      return res.status(404).json({ success: false, error: 'Excluded node not found' });
+      return res.status(404).json({ success: false, error: '这个节点不在已忽略的列表里' });
     }
     const nodes = await schedulerService.rebuildNodes();
     return res.json({ success: true, nodeCount: nodes.length });

@@ -15,18 +15,19 @@ const GITHUB_SCRIPT_URL = 'https://raw.githubusercontent.com/leoch627/node-watch
 // POSIX single-quoting: the commands below are pasted into a root shell.
 const sq = value => `'${String(value).replace(/'/g, "'\\''")}'`;
 
-// Downloads the installer from GitHub: mirrors first on a mainland China IP, then direct.
-const FROM_GITHUB = `{ P=; case "$(wget -qO- -T 4 -t 1 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || wget -qO- -T 4 -t 1 https://ipinfo.io/country 2>/dev/null)" in `
-  + `*loc=CN*|CN) P='https://gh-proxy.com/ https://ghproxy.net/';; esac; `
-  + `for m in $P ''; do wget -T 15 -t 2 -O node-watcher.sh "$m"${GITHUB_SCRIPT_URL} && break; done; }`;
+// Downloads the installer from GitHub: mirrors first on a mainland China IP, otherwise direct first with
+// the mirrors as fallback (the country lookup may be blocked too). No wget -t: BusyBox lacks it.
+const FROM_GITHUB = `{ M='https://gh-proxy.com/ https://ghproxy.net/'; O="'' $M"; case "$(wget -qO- -T 4 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || wget -qO- -T 4 https://ipinfo.io/country 2>/dev/null)" in `
+  + `*loc=CN*|CN) O="$M ''";; esac; `
+  + `for m in $O; do [ "$m" = "''" ] && m=; wget -T 15 -O node-watcher.sh "$m"${GITHUB_SCRIPT_URL} && break; done; }`;
 
 // Shell snippet that leaves a freshly downloaded node-watcher.sh behind or fails. The panel copy must
 // match the checksum in the command (which only a signed-in admin sees); otherwise GitHub is used.
 function fetchScript(base, source) {
-  if (CUSTOM_SCRIPT_URL) return `wget -T 15 -t 2 -O node-watcher.sh ${sq(CUSTOM_SCRIPT_URL)}`;
+  if (CUSTOM_SCRIPT_URL) return `wget -T 15 -O node-watcher.sh ${sq(CUSTOM_SCRIPT_URL)}`;
   if (source === 'github' || !installScript.installer) return FROM_GITHUB;
   const url = `${base.replace(/^ws/, 'http')}${installScript.PATH}`;
-  return `{ { wget -T 15 -t 2 -O node-watcher.sh ${sq(url)} && echo '${installScript.installer.sha256}  node-watcher.sh' | sha256sum -c - ; } || ${FROM_GITHUB}; }`;
+  return `{ { wget -T 15 -O node-watcher.sh ${sq(url)} && echo '${installScript.installer.sha256}  node-watcher.sh' | sha256sum -c - ; } || ${FROM_GITHUB}; }`;
 }
 
 // Base URL miaospeed backends dial for reverse links. Behind an HTTPS reverse proxy this is
@@ -92,7 +93,7 @@ router.post('/mtls', (req, res) => {
     }
     res.json({ success: true, ...generateMtlsBundle({ hosts: list, name: String(name || 'miaospeed').slice(0, 40) }) });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: backends.plainError(error.message) });
   }
 });
 
@@ -102,14 +103,14 @@ router.post('/peek-cert', async (req, res) => {
     const { url, servername } = req.body || {};
     res.json({ success: true, certificate: await peekCertificate(url, { servername: servername ? String(servername) : null }) });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: backends.plainError(error.message) });
   }
 });
 
 router.patch('/:id', (req, res) => {
   try {
     const record = backends.update(req.params.id, req.body || {});
-    if (!record) return res.status(404).json({ success: false, error: 'Backend not found' });
+    if (!record) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
     res.json({ success: true });
   } catch (error) {
     res.status(400).json({ success: false, error: error.message });
@@ -117,20 +118,28 @@ router.patch('/:id', (req, res) => {
 });
 
 router.post('/:id/rotate', (req, res) => {
-  const record = backends.rotateToken(req.params.id);
-  if (!record) return res.status(404).json({ success: false, error: 'Backend not found' });
-  res.json({ success: true, backend: publicRecord(record), ...connectInfo(req, record) });
+  try {
+    const record = backends.rotateToken(req.params.id);
+    if (!record) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
+    res.json({ success: true, backend: publicRecord(record), ...connectInfo(req, record) });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
 });
 
 router.post('/:id/check', async (req, res) => {
   const record = backends.find(req.params.id);
-  if (!record || record.type !== 'forward') return res.status(404).json({ success: false, error: 'Backend not found' });
+  if (!record || record.type !== 'forward') return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
   const state = await backends.checkForward(record);
   res.json({ success: state.online, ...state, error: state.error || undefined });
 });
 
 router.delete('/:id', (req, res) => {
-  if (!backends.remove(req.params.id)) return res.status(404).json({ success: false, error: 'Backend not found' });
+  try {
+    if (!backends.remove(req.params.id)) return res.status(404).json({ success: false, error: '找不到这个检测点，可能已经删掉了' });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
   registry.forget(req.params.id);
   res.json({ success: true });
 });

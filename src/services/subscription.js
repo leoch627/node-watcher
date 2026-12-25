@@ -16,10 +16,10 @@ class SubscriptionService {
     try {
       parsed = new URL(url);
     } catch (_) {
-      throw new Error('Invalid subscription URL');
+      throw new Error('订阅链接格式不对');
     }
     if (!['http:', 'https:'].includes(parsed.protocol)) {
-      throw new Error('Subscription URL must use HTTP or HTTPS');
+      throw new Error('订阅链接要以 http:// 或 https:// 开头');
     }
     const options = {
       timeout: 30000, responseType: 'text', maxContentLength: 8 * 1024 * 1024,
@@ -55,7 +55,7 @@ class SubscriptionService {
     const { content, userinfo } = await this.fetchWithInfo(subscriptionUrl);
     const result = nodeParser.parseContent(content);
     if (result.proxies.length === 0) {
-      throw new Error(result.errors[0]?.error || 'No supported nodes found');
+      throw new Error('订阅里没有识别到能用的节点');
     }
     logger.info(`Parsed ${result.proxies.length} ${result.format} nodes`);
     return { ...result, ...(userinfo ? { userinfo } : {}) };
