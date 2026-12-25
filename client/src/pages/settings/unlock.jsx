@@ -1,54 +1,93 @@
 import { useEffect, useState } from 'react';
-import {
-  Activity, Bell, Cable, Check, Copy, FileImage, Globe2, Import, KeyRound, LoaderCircle, LockKeyhole, LogIn, LogOut, Mail,
-  Pencil, Play, Plus, RefreshCw, RotateCcw, ScrollText, Search, Send, Settings2, ShieldCheck, Smartphone, Timer, Trash2,
-  WandSparkles, X, Zap
-} from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { LoaderCircle, Plus, RotateCcw, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input, Textarea } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
-import { Tooltip } from '@/components/ui/tooltip';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { useApp } from '@/lib/app';
-import { api, backendTypeLabels, EmptyRow, formatTime, PageHeader, readStored, Select, writeStored } from '@/lib/shared';
+import { ago } from '@/lib/explain';
+import { api } from '@/lib/shared';
+import { Callout, Card, ChoiceRow, Rows, SwitchRow } from '@/lib/ui';
+import { cn } from '@/lib/utils';
+import { useAutoSave } from './advanced';
 
-const categoryLabels = { media: '流媒体', ai: 'AI', games: '游戏', network: '网络', search: '搜索', social: '社交' };
+const MAX_CHOSEN = 30;
+const CATEGORIES = { media: '影视音乐', ai: 'AI', social: '社交', games: '游戏', search: '搜索', network: 'IP 检查' };
+const COMMON = ['netflix', 'disneyplus', 'youtube', 'primevideo', 'hbomax', 'spotify', 'chatgpt', 'claude', 'gemini', 'grok', 'copilot', 'tiktok', 'steam'];
+const REGIONS = {
+  global: '全球', cn: '大陆', hk: '香港', tw: '台湾', jp: '日本', kr: '韩国', sg: '新加坡', us: '美国', ca: '加拿大', uk: '英国', de: '德国', fr: '法国',
+  es: '西班牙', it: '意大利', nl: '荷兰', ch: '瑞士', eu: '欧洲', ru: '俄罗斯', au: '澳大利亚', nz: '新西兰', in: '印度', th: '泰国', vn: '越南',
+  africa: '非洲', latam: '拉丁美洲'
+};
+const regionText = item => item.regions.map(code => REGIONS[code] || code.toUpperCase()).join('、');
+const everyText = hours => (hours % 24 ? `每 ${hours} 小时` : hours === 24 ? '每天' : hours === 168 ? '每周' : `每 ${hours / 24} 天`);
 
-function UnlockSection({ notify, onSaved }) {
-  const [data, setData] = useState(null);
-  const [chosen, setChosen] = useState([]);
-  const [regional, setRegional] = useState(true);
-  const [scheduleHours, setScheduleHours] = useState(0);
+function Pill({ on = false, onClick, children }) {
+  return <button type="button" aria-pressed={on} onClick={onClick} className={cn('inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors', on ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-accent')}>{children}</button>;
+}
+
+function AllItems({ scripts, chosen, toggle, onClose }) {
   const [query, setQuery] = useState('');
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    api('/api/unlock').then(result => { setData(result); setChosen(result.settings.scripts); setRegional(result.settings.regional); setScheduleHours(result.settings.scheduleHours || 0); }).catch(error => notify(error.message, true));
-  }, []);
-  if (!data) return null;
-  const byId = new Map(data.scripts.map(item => [item.id, item]));
+  const [category, setCategory] = useState('');
   const needle = query.trim().toLowerCase();
-  const matches = data.scripts.filter(item => !needle || `${item.id} ${item.name} ${item.description} ${item.regions.join(' ')} ${categoryLabels[item.category] || ''}`.toLowerCase().includes(needle));
-  const toggle = id => setChosen(current => (current.includes(id) ? current.filter(item => item !== id) : [...current, id]));
-  const save = async () => {
-    setSaving(true);
-    try { await api('/api/unlock', { method: 'PUT', body: JSON.stringify({ scripts: chosen, regional, scheduleHours: Number(scheduleHours) || 0 }) }); notify('解锁检测设置已保存'); await onSaved(); } catch (error) { notify(error.message, true); } finally { setSaving(false); }
-  };
-  return <section className="rounded-lg border bg-card p-6 shadow-sm">
-    <div className="mb-2 flex items-center gap-2"><Play className="size-4" /><h2 className="text-base font-semibold">解锁检测</h2></div>
-    <p className="mb-5 text-sm text-muted-foreground">使用 miaospeed-scripts（{data.scripts.length} 个脚本）在 miaospeed 后端上检测。选中的脚本作为节点表的列，按选择顺序排列。</p>
-    <div className="mb-3 flex flex-wrap gap-1.5">{chosen.map(id => <button key={id} type="button" onClick={() => toggle(id)} className="inline-flex items-center gap-1 rounded-md border bg-muted/50 px-2 py-1 text-xs hover:bg-muted">{byId.get(id)?.name || id}<X className="size-3" /></button>)}{chosen.length === 0 && <span className="text-xs text-muted-foreground">未选择，使用默认列</span>}</div>
-    <div className="mb-3 flex flex-wrap items-center gap-3"><div className="relative min-w-56 flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索服务、地区（如 hk、jp）或分类" /></div><label className="flex items-center gap-2 text-sm"><Switch checked={regional} onCheckedChange={setRegional} />按节点地区自动追加区域服务</label></div>
-    <div className="grid max-h-72 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2 lg:grid-cols-3">{matches.map(item => <label key={item.id} className="flex cursor-pointer items-start gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted/50"><input type="checkbox" className="mt-0.5 size-4 accent-zinc-900" checked={chosen.includes(item.id)} onChange={() => toggle(item.id)} /><span className="min-w-0"><span className="font-medium">{item.name}</span><span className="ml-1.5 text-[11px] text-muted-foreground">{categoryLabels[item.category] || item.category} · {item.regions.join('/')}</span></span></label>)}</div>
-    <div className="mt-5 flex flex-wrap items-start justify-between gap-4 rounded-md border px-4 py-3">
-      <span className="grid gap-1"><span className="text-sm font-medium">定时检测</span><span className="text-xs text-muted-foreground">每隔设定的小时数在默认后端上检测全部节点（0 = 关闭）。解锁状态变差时在节点表里用红点标记，并写入「日志」。{data.settings.lastScheduledAt ? ` 上次定时检测：${formatTime(data.settings.lastScheduledAt)}` : ''}</span></span>
-      <label className="flex items-center gap-2 text-sm">每<Input type="number" min="0" max="720" className="w-20" value={scheduleHours} onChange={e => setScheduleHours(e.target.value)} />小时</label>
+  const matches = scripts.filter(item => (!category || item.category === category)
+    && (!needle || `${item.id} ${item.name} ${item.description} ${item.regions.join(' ')} ${regionText(item)} ${CATEGORIES[item.category] || ''}`.toLowerCase().includes(needle)));
+  const categories = [...new Set(scripts.map(item => item.category))];
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent className="max-h-[90dvh] grid-rows-[auto_auto_auto_minmax(0,1fr)_auto] gap-4 overflow-hidden">
+    <DialogHeader><DialogTitle>选择要测的项目</DialogTitle><DialogDescription>已选 {chosen.length} 个，最多 {MAX_CHOSEN} 个</DialogDescription></DialogHeader>
+    <div className="relative"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" aria-label="搜索" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜名字或地区，比如 日本" /></div>
+    <div className="flex flex-wrap gap-1.5">{[['', '全部'], ...categories.map(id => [id, CATEGORIES[id] || id])].map(([id, label]) => <Pill key={id} on={category === id} onClick={() => setCategory(id)}>{label}</Pill>)}</div>
+    <div className="h-96 max-h-full min-h-0 overflow-y-auto rounded-md border">
+      {matches.map(item => <label key={item.id} className="flex min-h-11 cursor-pointer items-center gap-3 border-b px-3 py-2 text-sm last:border-b-0 hover:bg-muted/50">
+        <input type="checkbox" className="size-4 shrink-0 accent-zinc-900" checked={chosen.includes(item.id)} onChange={() => toggle(item.id)} />
+        <span className="min-w-0 flex-1 font-medium">{item.name}</span><span className="shrink-0 text-xs text-muted-foreground">{regionText(item)}</span></label>)}
+      {!matches.length && <p className="px-4 py-12 text-center text-sm text-muted-foreground">没找到，换个词试试</p>}
     </div>
-    <div className="mt-4 flex gap-2"><Button onClick={save} disabled={saving}>{saving ? <LoaderCircle className="animate-spin" /> : <Check />}保存解锁设置</Button><Button variant="outline" onClick={() => setChosen(data.defaults)}>恢复默认</Button></div>
-  </section>;
+    <div className="flex justify-end"><Button onClick={onClose}>完成</Button></div>
+  </DialogContent></Dialog>;
 }
 
 export function UnlockSettings() {
-  const { notify, reload } = useApp();
-  return <UnlockSection notify={notify} onSaved={reload} />;
+  const { notify } = useApp();
+  const [data, setData] = useState(null);
+  const [failed, setFailed] = useState('');
+  const [browsing, setBrowsing] = useState(false);
+  const { local, save } = useAutoSave(patch => api('/api/unlock', { method: 'PUT', body: JSON.stringify(patch) }));
+  const load = () => { setFailed(''); api('/api/unlock').then(setData).catch(error => setFailed(error.message)); };
+  useEffect(load, []);
+  if (failed) return <Callout tone="danger" title="项目列表没取到" action={<Button size="sm" variant="outline" onClick={load}>重试</Button>}>{failed}</Callout>;
+  if (!data) return <LoaderCircle className="mx-auto my-12 size-5 animate-spin text-muted-foreground" aria-label="加载中" />;
+
+  const { scripts: chosen, regional, scheduleHours, lastScheduledAt } = { ...data.settings, ...local };
+  const byId = new Map(data.scripts.map(item => [item.id, item]));
+  // The order of the list is the order of the columns, so new ones go to the end.
+  const toggle = id => {
+    if (!chosen.includes(id)) {
+      if (chosen.length >= MAX_CHOSEN) notify(`最多选 ${MAX_CHOSEN} 个，先去掉几个`, true);
+      else save({ scripts: [...chosen, id] });
+    } else if (chosen.length === 1) notify('至少留一个', true);
+    else save({ scripts: chosen.filter(item => item !== id) });
+  };
+  const suggested = COMMON.filter(id => byId.has(id) && !chosen.includes(id));
+  const isDefault = chosen.join() === data.defaults.join();
+  const reset = () => { if (confirm('把要测的项目恢复成默认的？现在选的会被替换。')) save({ scripts: data.defaults }); };
+
+  return <>
+    <Card title={`要测的项目（${chosen.length} 个）`} description="图片里从左到右就是这个顺序" action={!isDefault && <Button size="sm" variant="ghost" onClick={reset}><RotateCcw />恢复默认</Button>}>
+      <div className="flex flex-wrap gap-2 px-5 pt-3 pb-5">
+        {chosen.map(id => <span key={id} className="inline-flex h-8 items-center rounded-full bg-muted pl-3 text-sm">{byId.get(id)?.name || id}
+          <button type="button" onClick={() => toggle(id)} aria-label={`去掉 ${byId.get(id)?.name || id}`} className="flex size-8 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"><X className="size-3.5" /></button></span>)}
+      </div>
+      <div className="grid gap-2.5 border-t px-5 py-4">
+        {suggested.length > 0 && <><div className="text-sm font-medium">常用的，点一下加上</div>
+          <div className="flex flex-wrap gap-2">{suggested.map(id => <Pill key={id} onClick={() => toggle(id)}><Plus className="size-3.5" />{byId.get(id).name}</Pill>)}</div></>}
+        <div className={suggested.length ? 'mt-1.5' : ''}><Button variant="outline" onClick={() => setBrowsing(true)}><Search />从全部 {data.scripts.length} 个里选</Button></div>
+      </div>
+    </Card>
+    <Card><Rows>
+      <SwitchRow title="自动加上当地的服务" hint="比如香港节点会多测 TVB、ViuTV" checked={regional} onChange={value => save({ regional: value })} />
+      <ChoiceRow title="自动测" hint={`结果变差会写进「记录」${lastScheduledAt ? `，上次是${ago(lastScheduledAt)}` : ''}`} value={scheduleHours}
+        options={[[0, '不自动'], ...[6, 12, 24, 168].map(hours => [hours, everyText(hours)])]} format={everyText} onChange={value => save({ scheduleHours: value })} />
+    </Rows></Card>
+    {browsing && <AllItems scripts={data.scripts} chosen={chosen} toggle={toggle} onClose={() => setBrowsing(false)} />}
+  </>;
 }

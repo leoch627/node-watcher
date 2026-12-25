@@ -126,11 +126,24 @@ test('forward backends are validated and tokens never appear in list()', () => {
   const manager = new BackendManager({ store: memoryStore(), local: noLocal });
   assert.throws(() => manager.create({ name: 'x', type: 'forward', url: 'http://a', token: 't' }), /ws:\/\//);
   assert.throws(() => manager.create({ name: 'x', type: 'forward', url: 'ws://a', token: '' }), /token/);
-  assert.throws(() => manager.create({ name: 'x', type: 'forward', url: 'ws://a', token: 't', fingerprint: 'zz' }), /fingerprint/);
+  assert.throws(() => manager.create({ name: 'x', type: 'forward', url: 'ws://a', token: 't', fingerprint: 'zz' }), /证书指纹/);
   manager.create({ name: 'sh', type: 'forward', url: 'wss://a.example:8765/p', token: 'secret', fingerprint: 'AB'.repeat(32) });
   const listed = JSON.stringify(manager.list());
   assert.ok(!listed.includes('secret'));
   assert.ok(listed.includes('"pinned":true'));
+});
+
+test('errors shown in the settings are plain Chinese', () => {
+  const { plainError } = require('../src/miaospeed/backends');
+  assert.match(plainError('cannot reach the miaospeed backend: connect ECONNREFUSED 1.2.3.4:8765'), /拒绝连接/);
+  assert.match(plainError('cannot reach the miaospeed backend: Unexpected server response: 404'), /（404）/);
+  assert.equal(plainError('cannot reach the miaospeed backend: odd'), '连不上：odd');
+  assert.equal(plainError('客户端私钥与证书不匹配'), '客户端私钥与证书不匹配');
+  assert.equal(plainError(null), null);
+  const manager = new BackendManager({ store: { ...memoryStore(), saveConfig: () => false }, local: noLocal });
+  assert.throws(() => manager.create({ type: 'reverse' }), /名字/);
+  assert.throws(() => manager.create({ name: 'x', type: 'other' }), /类型/);
+  assert.throws(() => manager.create({ name: 'x', type: 'reverse' }), /没有保存成功/);
 });
 
 test('task nodes carry the node id as proxy name', () => {

@@ -3,6 +3,13 @@ const router = express.Router();
 const config = require('../utils/config');
 const notificationService = require('../services/notification');
 
+// The service words these for the server log; the dashboard shows them to a person.
+const TEST_ERRORS = {
+  'Bark URL not configured': '还没有填写 Bark 地址',
+  'Email transporter not initialized': '邮箱还没有设置好',
+  'Telegram bot token or chat ID not configured': '还没有填写 Telegram Bot Token 和 Chat ID'
+};
+
 // Get notification settings
 router.get('/', (req, res) => {
   try {
@@ -59,7 +66,7 @@ router.put('/:type', (req, res) => {
     if (!['bark', 'email', 'telegram'].includes(type)) {
       return res.status(400).json({
         success: false,
-        error: 'Invalid notification type'
+        error: '不支持这种通知方式'
       });
     }
 
@@ -81,7 +88,7 @@ router.put('/:type', (req, res) => {
     } else {
       res.status(500).json({
         success: false,
-        error: 'Failed to update settings'
+        error: '设置没有保存成功，请检查磁盘空间和文件权限'
       });
     }
   } catch (error) {
@@ -100,7 +107,7 @@ router.post('/test/:type', async (req, res) => {
     if (!['bark', 'email', 'telegram'].includes(type)) {
       return res.status(400).json({
         success: false,
-        error: 'Invalid notification type'
+        error: '不支持这种通知方式'
       });
     }
 
@@ -108,8 +115,8 @@ router.post('/test/:type', async (req, res) => {
 
     res.json({
       success: result.success,
-      message: result.success ? 'Test notification sent' : 'Failed to send test notification',
-      error: result.error
+      message: result.success ? 'Test notification sent' : '测试通知没有发出去',
+      error: TEST_ERRORS[result.error] || result.error
     });
   } catch (error) {
     res.status(500).json({

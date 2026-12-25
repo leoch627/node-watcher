@@ -10,7 +10,7 @@ function parseRefreshMinutes(value) {
   if (value === null || value === '') return null;
   const minutes = Number(value);
   if (!Number.isInteger(minutes) || minutes < 0 || minutes > MAX_REFRESH_MINUTES) {
-    throw new RangeError(`Refresh interval must be an integer between 0 and ${MAX_REFRESH_MINUTES} minutes`);
+    throw new RangeError(`更新间隔要填 0 到 ${MAX_REFRESH_MINUTES} 之间的整数（分钟）`);
   }
   return minutes;
 }
@@ -39,7 +39,7 @@ router.post('/', async (req, res) => {
     if (!name || !url) {
       return res.status(400).json({
         success: false,
-        error: 'Name and URL are required'
+        error: '请填写名字和订阅链接'
       });
     }
     let refreshMinutes;
@@ -81,7 +81,7 @@ router.patch('/:id', async (req, res) => {
     return res.status(400).json({ success: false, error: error.message });
   }
   if (!config.updateSubscription(req.params.id, updates)) {
-    return res.status(404).json({ success: false, error: 'Subscription not found' });
+    return res.status(404).json({ success: false, error: '找不到这个订阅，可能已经删除了' });
   }
   await schedulerService.rebuildNodes();
   return res.json({ success: true });
@@ -90,12 +90,12 @@ router.patch('/:id', async (req, res) => {
 // Download one subscription now
 router.post('/:id/refresh', async (req, res) => {
   const subscription = (config.getConfig().subscriptions || []).find(item => item.id === req.params.id);
-  if (!subscription) return res.status(404).json({ success: false, error: 'Subscription not found' });
+  if (!subscription) return res.status(404).json({ success: false, error: '找不到这个订阅，可能已经删除了' });
   if (subscription.enabled === false) return res.status(400).json({ success: false, error: '订阅已停用' });
   try {
     const status = await schedulerService.refreshSubscription(subscription.id);
     if (status && !status.ok) {
-      return res.status(502).json({ success: false, error: status.error || 'Refresh failed', status });
+      return res.status(502).json({ success: false, error: status.error || '更新失败', status });
     }
     return res.json({ success: true, status });
   } catch (error) {
@@ -118,7 +118,7 @@ router.delete('/:id', async (req, res) => {
     } else {
       res.status(404).json({
         success: false,
-        error: 'Subscription not found'
+        error: '找不到这个订阅，可能已经删除了'
       });
     }
   } catch (error) {

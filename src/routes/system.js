@@ -44,15 +44,15 @@ router.get('/config', (req, res) => {
 
 // Update monitoring settings. Every provided field is validated first; nothing is applied unless all are valid.
 const INTEGER_FIELDS = [
-  ['checkIntervalMinutes', 1, 1440, 'Check interval'],
+  ['checkIntervalMinutes', 1, 1440, '检测间隔'],
   // miaospeed accepts per-request timeouts up to 10 s.
-  ['timeoutSeconds', 1, 10, 'Timeout'],
-  ['retryAttempts', 0, 3, 'Retry attempts'],
-  ['failureThreshold', 1, 10, 'Failure threshold'],
-  ['recoveryThreshold', 1, 10, 'Recovery threshold'],
-  ['flapCount', 2, 10, 'Flap count'],
-  ['flapWindowMinutes', 10, 1440, 'Flap window'],
-  ['subscriptionRefreshMinutes', 1, 1440, 'Subscription refresh interval']
+  ['timeoutSeconds', 1, 10, '等待时间'],
+  ['retryAttempts', 0, 3, '重试次数'],
+  ['failureThreshold', 1, 10, '判定连不上的次数'],
+  ['recoveryThreshold', 1, 10, '判定恢复的次数'],
+  ['flapCount', 2, 10, '时好时坏的断开次数'],
+  ['flapWindowMinutes', 10, 1440, '时好时坏的统计时间'],
+  ['subscriptionRefreshMinutes', 1, 1440, '订阅更新间隔']
 ];
 
 router.put('/monitoring', (req, res) => {
@@ -66,7 +66,7 @@ router.put('/monitoring', (req, res) => {
       if (!Number.isInteger(value) || value < min || value > max) {
         return res.status(400).json({
           success: false,
-          error: `${label} must be an integer between ${min} and ${max}`
+          error: `${label}要填 ${min} 到 ${max} 之间的整数`
         });
       }
       updates[key] = value;
@@ -80,7 +80,7 @@ router.put('/monitoring', (req, res) => {
         if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
           return res.status(400).json({
             success: false,
-            error: 'Custom health check URL must be a valid HTTP or HTTPS URL'
+            error: '检测网址要以 http:// 或 https:// 开头'
           });
         }
       }
@@ -89,15 +89,15 @@ router.put('/monitoring', (req, res) => {
 
     if (body.unifiedDelay !== undefined) {
       if (typeof body.unifiedDelay !== 'boolean') {
-        return res.status(400).json({ success: false, error: 'unifiedDelay must be a boolean' });
+        return res.status(400).json({ success: false, error: '延迟算法只能选开或关' });
       }
       updates.unifiedDelay = body.unifiedDelay;
     }
 
-    for (const key of ['pruneRemovedNodes', 'notifyRecovery', 'flapDetection']) {
+    for (const [key, label] of [['pruneRemovedNodes', '自动移除节点'], ['notifyRecovery', '恢复提醒'], ['flapDetection', '时好时坏判断']]) {
       if (body[key] === undefined) continue;
       if (typeof body[key] !== 'boolean') {
-        return res.status(400).json({ success: false, error: `${key} must be a boolean` });
+        return res.status(400).json({ success: false, error: `${label}只能选开或关` });
       }
       updates[key] = body[key];
     }

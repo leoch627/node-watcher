@@ -1,52 +1,49 @@
-import { useEffect, useState } from 'react';
-import {
-  Activity, Bell, Cable, Check, Copy, FileImage, Globe2, Import, KeyRound, LoaderCircle, LockKeyhole, LogIn, LogOut, Mail,
-  Pencil, Play, Plus, RefreshCw, RotateCcw, ScrollText, Search, Send, Settings2, ShieldCheck, Smartphone, Timer, Trash2,
-  WandSparkles, X, Zap
-} from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { useRef, useState } from 'react';
+import { Activity, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input, Textarea } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
-import { Tooltip } from '@/components/ui/tooltip';
-import { useApp } from '@/lib/app';
-import { api, backendTypeLabels, EmptyRow, formatTime, PageHeader, readStored, Select, writeStored } from '@/lib/shared';
+import { Input } from '@/components/ui/input';
+import { Field } from '@/lib/ui';
+import { api } from '@/lib/shared';
+import { humanError } from '@/pages/subscriptions';
 
 export function LoginView({ onAuthenticated }) {
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
+  const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const passwordInput = useRef(null);
   const submit = async event => {
     event.preventDefault();
     setBusy(true);
     setError('');
     try {
-      const data = await api('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ username, password })
-      });
+      const data = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: username.trim(), password }) });
       onAuthenticated(data.username || username);
     } catch (submitError) {
-      setError(submitError.message);
+      setError(humanError(submitError.message));
+      passwordInput.current?.select();
     } finally {
       setBusy(false);
     }
   };
 
-  return <div className="flex min-h-screen items-center justify-center px-5 py-10">
-    <main className="w-full max-w-sm rounded-lg border bg-card p-8 shadow-sm">
-      <div className="mb-8 flex items-center gap-3">
-        <div className="flex size-11 items-center justify-center rounded-md bg-foreground text-background"><Activity className="size-6" /></div>
-        <div><h1 className="text-xl font-semibold">Node Watcher</h1><p className="mt-0.5 text-sm text-muted-foreground">节点监控控制台</p></div>
+  // 16px inputs: iOS zooms the page into anything smaller.
+  return <div className="flex min-h-dvh items-start justify-center px-5 pt-[14vh] pb-10">
+    <main className="w-full max-w-sm">
+      <div className="mb-6 flex flex-col items-center gap-3">
+        <div className="flex size-12 items-center justify-center rounded-xl bg-foreground text-background"><Activity className="size-6" /></div>
+        <h1 className="text-xl font-semibold">Node Watcher</h1>
       </div>
-      <form onSubmit={submit} className="grid gap-5">
-        <div><div className="flex items-center gap-2"><LockKeyhole className="size-4" /><h2 className="text-base font-semibold">管理员登录</h2></div></div>
-        <label className="grid gap-2 text-sm font-medium">用户名<Input autoFocus autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} required /></label>
-        <label className="grid gap-2 text-sm font-medium">密码<Input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /></label>
+      <form onSubmit={submit} className="grid gap-4 rounded-xl border bg-card p-6 shadow-sm">
+        <Field label="用户名"><Input className="h-11 text-base" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={event => setUsername(event.target.value)} required /></Field>
+        <div className="relative">
+          <Field label="密码"><Input ref={passwordInput} className="h-11 pr-11 text-base" type={visible ? 'text' : 'password'} autoFocus autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+            value={password} onChange={event => { setPassword(event.target.value); setError(''); }} aria-invalid={Boolean(error)} required /></Field>
+          <button type="button" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏' : '显示'} className="absolute bottom-0 right-0 flex size-11 items-center justify-center text-muted-foreground hover:text-foreground">{visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</button>
+        </div>
         {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>}
-        <Button className="w-full" disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <LogIn />}登录</Button>
+        <Button className="mt-1 h-11 w-full text-base" disabled={busy}>{busy && <LoaderCircle className="animate-spin" />}登录</Button>
       </form>
     </main>
   </div>;
