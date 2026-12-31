@@ -29,7 +29,7 @@ function readRoute() {
 }
 
 function App() {
-  const [auth, setAuth] = useState({ loading: true, authenticated: false, authEnabled: true, username: null });
+  const [auth, setAuth] = useState({ loading: true, authenticated: false, authEnabled: true, oidc: false, username: null });
   const [data, setData] = useState(null);
   const [route, setRoute] = useState(readRoute);
   const [selected, setSelected] = useState(() => new Set());
@@ -71,7 +71,7 @@ function App() {
       const session = await response.json();
       if (active) setAuth({
         loading: false, authenticated: response.ok && session.authenticated,
-        authEnabled: session.authEnabled !== false, username: session.username || null
+        authEnabled: session.authEnabled !== false, oidc: session.oidc === true, username: session.username || null
       });
     }).catch(() => { if (active) setAuth(current => ({ ...current, loading: false, authenticated: false })); });
     const onRequired = () => setAuth(current => ({ ...current, loading: false, authenticated: false, username: null }));
@@ -97,7 +97,7 @@ function App() {
 
   const spinner = <div className="flex min-h-[60vh] items-center justify-center"><LoaderCircle className="size-6 animate-spin text-muted-foreground" aria-label="加载中" /></div>;
   if (auth.loading) return spinner;
-  if (!auth.authenticated) return <LoginView onAuthenticated={username => setAuth(current => ({ ...current, authenticated: true, username }))} />;
+  if (!auth.authenticated) return <LoginView oidc={auth.oidc} onAuthenticated={username => setAuth(current => ({ ...current, authenticated: true, username }))} />;
 
   const { Page } = PAGES.find(item => item.id === route.page);
   const logoutButton = auth.authEnabled && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={logout}><LogOut />退出登录</Button>;
