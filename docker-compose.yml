@@ -27,6 +27,12 @@ services:
       AUTH_SESSION_TTL_HOURS: ${AUTH_SESSION_TTL_HOURS:-24}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       TRUST_PROXY: ${TRUST_PROXY:-0}
+      # Optional single sign-on (OpenID Connect); off unless all five are set
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URL: ${OIDC_REDIRECT_URL:-}
+      OIDC_ALLOWED_USERS: ${OIDC_ALLOWED_USERS:-}
       # miaospeed backends: the local engine (set false for a master that only uses remote
       # backends), its display name, and optional GeoIP mmdb files for topology tests.
       MIAOSPEED_LOCAL: ${MIAOSPEED_LOCAL:-true}

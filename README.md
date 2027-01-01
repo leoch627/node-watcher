@@ -667,6 +667,7 @@ CA 私钥不会保存，需要更换时重新生成一套。也可以粘贴已�
 | `AUTH_SESSION_TTL_HOURS` | `24` | 会话有效时间，单位为小时 |
 | `AUTH_COOKIE_SECURE` | `false` | 通过 HTTPS 访问面板时设为 `true` |
 | `TRUST_PROXY` | `0` | 位于单层可信反向代理后时可设为 `1` |
+| `OIDC_*` | 空（不启用） | 单点登录，见「单点登录（可选）」 |
 | `CONFIG_FILE` | 项目根目录的 `config.json` | Docker 镜像中设为 `/app/data/config.json` |
 | `RETRY_ATTEMPTS` | `1` | 缺省配置的失败重试次数（0–3） |
 | `FAILURE_THRESHOLD` | `2` | 缺省配置的连续失败告警阈值 |
@@ -709,6 +710,32 @@ TRUST_PROXY=1
 不要在 HTTP 部署中启用 Secure Cookie，否则登录会话无法正常使用。本机 miaospeed 只监听 `127.0.0.1`，使用每次启动随机生成的 token。订阅凭据、后端 token、SMTP 密码和 Bot Token 会保存在本机文件中，请限制文件访问权限，避免提交 `.env`、数据目录或真实订阅内容。
 
 非生产模式未设置密码时会关闭鉴权；开发环境也应设置密码，尤其是允许其他设备访问时。
+
+### 单点登录（可选）
+
+可接入 OpenID Connect 服务（如 Authelia），与密码登录并存。在 `.env` 中设置以下全部五项后，登录页出现「SSO 登录」；缺任何一项都不启用，日志会指出缺少的变量：
+
+```dotenv
+# 与服务端公布的 issuer 完全一致（注意末尾斜杠），必须是 https
+OIDC_ISSUER=https://auth.example.com
+OIDC_CLIENT_ID=node-watcher
+OIDC_CLIENT_SECRET=客户端密钥明文
+OIDC_REDIRECT_URL=https://watch.example.com/api/auth/oidc/callback
+# 允许登录的用户名（preferred_username），逗号分隔
+OIDC_ALLOWED_USERS=alice,bob
+```
+
+服务端的客户端配置：授权码模式，scope 为 `openid profile`，PKCE 为 `S256`，令牌端点认证方式为 `client_secret_basic`，回调地址与 `OIDC_REDIRECT_URL` 相同。请从 `OIDC_REDIRECT_URL` 所在的域名打开面板，用 IP 或其他域名发起的 SSO 登录无法完成。SSO 用户与密码登录权限相同；认证服务不可用时仍可用密码登录。退出登录只结束面板会话。
+
+一键脚本和仓库的 `docker-compose.yml` 已传入这些变量；自己编写的 Compose 需在 `environment` 中加入：
+
+```yaml
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URL: ${OIDC_REDIRECT_URL:-}
+      OIDC_ALLOWED_USERS: ${OIDC_ALLOWED_USERS:-}
+```
 
 ### miaospeed 二进制校验
 
@@ -842,6 +869,8 @@ docker buildx build \
 | `GET` | `/api/ready` | 就绪检查：本机 miaospeed 已启用但未就绪时返回 503；Docker `HEALTHCHECK` 使用此接口 |
 | `GET` | `/api/auth/session` | 查询登录状态 |
 | `POST` | `/api/auth/login` | 登录 |
+| `GET` | `/api/auth/oidc/login` | 开始单点登录（启用时） |
+| `GET` | `/api/auth/oidc/callback` | 单点登录回调（启用时） |
 | `POST` | `/api/auth/logout` | 退出登录 |
 | `GET` | `/api/nodes/public` | 节点状态、在线率与解锁结果，仍需登录；`?probe=<后端ID>` 查看指定探针，多个后端时每个节点附带 `probes` 对比 |
 | `POST` | `/api/nodes/reload` | 重新加载来源 |
